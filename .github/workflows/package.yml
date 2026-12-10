@@ -10,7 +10,7 @@ jobs:
   ios:
     name: unsigned iOS package
     needs: translation-validation
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -55,7 +55,7 @@ jobs:
 
   translation-validation:
     name: native translation regression
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
