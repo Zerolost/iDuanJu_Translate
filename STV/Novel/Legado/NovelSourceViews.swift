@@ -561,6 +561,9 @@ struct NovelSearchView: View {
     @State private var manage = false
     @State private var suggestions: [PluginNovelItem] = []
     @State private var suggestionTask: Task<Void, Never>?
+    private var pageMetadata: [NovelMetadataTranslationEntry] {
+        groups.map { NovelMetadataTranslationEntry(sourceID: $0.id, title: $0.name, intro: $0.intro) }
+    }
 
     struct Group: Identifiable, Hashable {
         enum Kind: Hashable {
@@ -685,6 +688,21 @@ struct NovelSearchView: View {
             .liquidTopBar { topBar }
             .dsAmbient(cool: true)
             .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack {
+                    if !pageMetadata.isEmpty {
+                        HStack {
+                            Spacer(minLength: 0)
+                            NovelMetadataTranslationPageButton(entries: pageMetadata)
+                        }
+                        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 10)
+                        .background {
+                            LinearGradient(colors: [STVTheme.bg.opacity(0), STVTheme.bg.opacity(0.94)], startPoint: .top, endPoint: .bottom)
+                                .ignoresSafeArea(edges: .bottom)
+                        }
+                    }
+                }
+            }
             .navigationDestination(for: Group.self) { g in
                 switch g.kind {
                 case .legado(let items): NovelWebDetailView(items: items)
@@ -836,40 +854,42 @@ struct NovelSearchView: View {
         let intro = g.intro
         let latest = g.latest
         let exact = !submitted.isEmpty && g.name == submitted
-        return HStack(alignment: lead ? .top : .center, spacing: 13) {
-            WebCover(url: g.cover, title: g.name, author: g.author, corner: lead ? 8 : 7)
-                .frame(width: lead ? 64 : 58, height: lead ? 90 : 82)
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
-                    Text(highlighted(g.name))
-                        .font(.system(size: lead ? 17 : 16, weight: .bold))
-                        .foregroundStyle(STVTheme.text)
-                        .lineLimit(1)
-                    if exact { DSStatus(text: "最佳匹配", tone: .accent) }
-                    Spacer(minLength: 4)
-                    DSStatus(text: g.badgeText, tone: g.badgeAccent ? .accent : .muted)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: lead ? .top : .center, spacing: 13) {
+                WebCover(url: g.cover, title: g.name, author: g.author, corner: lead ? 8 : 7)
+                    .frame(width: lead ? 64 : 58, height: lead ? 90 : 82)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 6) {
+                        NovelMetadataTranslationText(entry: NovelMetadataTranslationEntry(sourceID: g.id, title: g.name, intro: intro), field: .title)
+                            .font(.system(size: lead ? 17 : 16, weight: .bold))
+                            .foregroundStyle(STVTheme.text)
+                            .lineLimit(1)
+                        if exact { DSStatus(text: "最佳匹配", tone: .accent) }
+                        Spacer(minLength: 4)
+                        DSStatus(text: g.badgeText, tone: g.badgeAccent ? .accent : .muted)
+                    }
+                    if !meta.isEmpty {
+                        Text(meta).font(.system(size: 12)).foregroundStyle(STVTheme.secondary).lineLimit(1).padding(.top, 3)
+                    }
+                    if !intro.isEmpty {
+                        NovelMetadataTranslationText(entry: NovelMetadataTranslationEntry(sourceID: g.id, title: g.name, intro: intro), field: .intro)
+                            .font(.system(size: 12))
+                            .foregroundStyle(lead ? STVTheme.secondary : STVTheme.tertiary)
+                            .lineSpacing(2)
+                            .lineLimit(lead ? 2 : 1)
+                            .padding(.top, 4)
+                    }
+                    HStack(spacing: 8) {
+                        Text(latest.isEmpty ? "" : latest)
+                            .font(.system(size: 11.5)).foregroundStyle(STVTheme.tertiary).lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(g.sourceCaption)
+                            .font(.system(size: 11)).foregroundStyle(STVTheme.secondary).lineLimit(1)
+                    }
+                    .padding(.top, 6)
                 }
-                if !meta.isEmpty {
-                    Text(meta).font(.system(size: 12)).foregroundStyle(STVTheme.secondary).lineLimit(1).padding(.top, 3)
-                }
-                if !intro.isEmpty {
-                    Text(intro)
-                        .font(.system(size: 12))
-                        .foregroundStyle(lead ? STVTheme.secondary : STVTheme.tertiary)
-                        .lineSpacing(2)
-                        .lineLimit(lead ? 2 : 1)
-                        .padding(.top, 4)
-                }
-                HStack(spacing: 8) {
-                    Text(latest.isEmpty ? "" : latest)
-                        .font(.system(size: 11.5)).foregroundStyle(STVTheme.tertiary).lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(g.sourceCaption)
-                        .font(.system(size: 11)).foregroundStyle(STVTheme.secondary).lineLimit(1)
-                }
-                .padding(.top, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, lead ? 15 : 13)
         .contentShape(Rectangle())
@@ -1033,6 +1053,7 @@ struct NovelWebDetailView: View {
     @State private var choosingSource = false
     @State private var introOpen = false
     @State private var cachedChapters = 0
+    @StateObject private var metadataTranslation = NovelMetadataTranslationModel()
     private final class ScrollTrack { var turn: CGFloat = 0 }
 
     private var allItems: [LegadoSearchItem] { items + alternatives.filter { candidate in !items.contains { $0.id == candidate.id } } }
@@ -1078,11 +1099,14 @@ struct NovelWebDetailView: View {
                     .accessibilityIdentifier("detail.read")
                     .padding(.horizontal, 20)
                     .padding(.top, 16)
+                NovelMetadataTranslationButton(sourceID: "legado|\(item.sourceURL)|\(item.bookURL)", title: title, intro: intro, style: .detail, model: metadataTranslation)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("detail.translation")
                     .compatOnFrame(in: .named("novelDetail")) { f in
                         let out = f.maxY < 100
                         if actionsOut != out { actionsOut = out }
                     }
-
                 if !tags.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 7) {
@@ -1100,7 +1124,7 @@ struct NovelWebDetailView: View {
 
                 if !intro.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(intro)
+                        Text(metadataTranslation.isShowingTranslation ? (metadataTranslation.translatedIntro ?? intro) : intro)
                             .dsFont(14, relativeTo: .subheadline)
                             .lineSpacing(5)
                             .foregroundStyle(STVTheme.secondary)
@@ -1222,7 +1246,14 @@ struct NovelWebDetailView: View {
         .overlay(alignment: .bottom) { floatingBar }
         .foregroundStyle(STVTheme.text)
         .toolbar(.hidden, for: .navigationBar)
-        .task(id: pick) { await load() }
+        .task(id: pick) {
+            await load()
+            metadataTranslation.updateInput(sourceID: "legado|\(item.sourceURL)|\(item.bookURL)", title: title, intro: intro)
+        }
+        .compatOnChange(of: "\(title)\u{1F}\(intro)") { _ in
+            metadataTranslation.updateInput(sourceID: "legado|\(item.sourceURL)|\(item.bookURL)", title: title, intro: intro)
+        }
+        .onDisappear { sourceTask?.cancel(); metadataTranslation.cancel() }
         .task(id: cacheRefreshKey) {
             guard let book = onShelf else { cachedChapters = 0; return }
             let count = await Task.detached(priority: .utility) {
@@ -1287,7 +1318,7 @@ struct NovelWebDetailView: View {
     private var navBar: some View {
         LiquidGlassGroup(spacing: 12) {
             ZStack {
-                Text(title).dsFont(17, .semibold, relativeTo: .headline).foregroundStyle(STVTheme.text).lineLimit(1)
+                Text(metadataTranslation.isShowingTranslation ? (metadataTranslation.translatedTitle ?? title) : title).dsFont(17, .semibold, relativeTo: .headline).foregroundStyle(STVTheme.text).lineLimit(1)
                     .padding(.horizontal, 112)
                     .opacity(pinned ? 1 : 0).offset(y: pinned ? 0 : 6)
                     .accessibilityHidden(!pinned)
@@ -1390,7 +1421,7 @@ struct NovelWebDetailView: View {
                         .contentShape(Rectangle().inset(by: -10))
                     }
                     .buttonStyle(PressScale())
-                    Text(title)
+                    Text(metadataTranslation.isShowingTranslation ? (metadataTranslation.translatedTitle ?? title) : title)
                         .dsFont(23, .heavy, relativeTo: .title2)
                         .foregroundStyle(STVTheme.text)
                         .lineLimit(2)

@@ -164,12 +164,14 @@ struct NovelReaderView: View {
     @ObservedObject private var prefs = NovelPrefs.shared
     @ObservedObject private var fonts = NovelFonts.shared
     @ObservedObject private var loader = NovelWebLoader.shared
+    @ObservedObject private var translationStore = NovelTranslationStore.shared
     @Environment(\.dismiss) private var dismiss
 
     @State private var paginator: NovelPaginator
     @State private var handle = NovelPagerHandle()
     @State private var ref = NovelPageRef(chapter: 0, index: 0)
     @State private var version = 0
+    @State private var activeTranslationText: String?
     @State private var insets = UIEdgeInsets.zero
     @State private var ready = false
     @State private var menu = false
@@ -227,7 +229,12 @@ struct NovelReaderView: View {
     private var hMargin: CGFloat { NovelLayout.margin(prefs.margin) }
     private var totalChars: Int { book.chapters.last?.end ?? 0 }
     private var offsetInChapter: Int { paginator.style == nil ? 0 : paginator.range(ref).location }
-    private var bookOffset: Int { (book.chapters.indices.contains(ref.chapter) ? book.chapters[ref.chapter].start : 0) + offsetInChapter }
+    private var sourceOffsetInChapter: Int {
+        guard let displayed = activeTranslationText else { return offsetInChapter }
+        let original: String = store.chapterText(book, ref.chapter)
+        return NovelTranslationText.Positions(displayed).map(offsetInChapter, into: NovelTranslationText.Positions(original))
+    }
+    private var bookOffset: Int { (book.chapters.indices.contains(ref.chapter) ? book.chapters[ref.chapter].start : 0) + sourceOffsetInChapter }
     private var fraction: Double { totalChars > 0 ? Double(bookOffset) / Double(totalChars) : 0 }
     private var highlight: NovelHighlight? { speaker.sentence.map { NovelHighlight(chapter: speaker.chapter, range: $0) } }
     private func title(_ i: Int) -> String { book.chapters.indices.contains(i) ? book.chapters[i].title : "" }
@@ -292,15 +299,18 @@ struct NovelReaderView: View {
                     Task {
                         _ = try? await loader.refreshToc(book)
                         if let updated = store.book(book.id), updated.chapters.count > book.chapters.count {
-                            let cur = ref
-                            let st = paginator.style
+                            let current: NovelPageRef = ref
+                            let style: NovelPageStyle? = paginator.style
                             book = updated
-                            let nextPaginator = NovelPaginator(book: updated)
-                            if let st { nextPaginator.configure(st) }
-                            paginator = nextPaginator
-                            ref = cur
+                            let updatedPaginator: NovelPaginator = NovelPaginator(book: updated)
+                            if let style { updatedPaginator.configure(style) }
+                            paginator = updatedPaginator
+                            ref = current
                         }
                     }
+                }
+                if translationStore.isEnabled && translationStore.readerEnabled {
+                    translationStore.prefetch(book: book, around: ref.chapter)
                 }
             }
             .compatOnChange(of: layoutKey(geo)) { scheduleRelayout(geo) }
@@ -356,12 +366,16 @@ struct NovelReaderView: View {
         .compatOnChange(of: loader.lastEvent) { event in
             guard book.isWeb, event.bookID == nil || event.bookID == book.id else { return }
             if let ch = event.chapter {
+                let wasCurrent: Bool = ch == ref.chapter && ch >= 0 && ch < book.chapters.count
+                let previousSourceOffset: Int = wasCurrent ? sourceOffsetInChapter : 0
                 paginator.invalidate(chapter: ch)
+                if wasCurrent {
+                    activeTranslationText = translationStore.cachedText(book: book, chapter: ch, original: store.chapterText(book, ch))
+                }
                 if isScrollMode {
                     if scrollWindow.contains(ch) { version += 1 }
-                } else if ch == ref.chapter {
-                    let o = offsetInChapter
-                    ref = paginator.ref(chapter: ch, offset: o)
+                } else if wasCurrent {
+                    ref = paginator.refForSourceOffset(chapter: ch, sourceOffset: previousSourceOffset)
                     version += 1
                 } else if abs(ch - ref.chapter) <= 1 {
                     handle.controller?.reloadNeighbours()
@@ -377,11 +391,69 @@ struct NovelReaderView: View {
                 }
             }
         }
-        .compatOnChange(of: ref.chapter) { c in if book.isWeb { loader.prefetch(book, around: c) } }
+        .compatOnChange(of: ref.chapter) { chapter in
+            activeTranslationText = translationStore.readerEnabled && book.chapters.indices.contains(chapter) ? translationStore.cachedText(book: book, chapter: chapter, original: store.chapterText(book, chapter)) : nil
+            if book.isWeb { loader.prefetch(book, around: chapter) }
+            if translationStore.isEnabled && translationStore.readerEnabled { translationStore.prefetch(book: book, around: chapter) }
+        }
+        .compatOnChange(of: translationStore.readerEnabled) { enabled in
+            guard book.chapters.indices.contains(ref.chapter) else { return }
+            let chapter: Int = ref.chapter
+            let sourceOffset: Int = sourceOffsetInChapter
+            activeTranslationText = nil
+            paginator.invalidate(chapter: chapter)
+            if !isScrollMode { ref = paginator.refForSourceOffset(chapter: chapter, sourceOffset: sourceOffset) }
+            version += 1
+            if enabled { translationStore.prefetch(book: book, around: chapter) }
+            else { translationStore.cancelPrefetch(book: book) }
+        }
+        .compatOnChange(of: translationStore.configurationRevision) { _ in
+            guard book.chapters.indices.contains(ref.chapter) else { return }
+            let chapter: Int = ref.chapter
+            let sourceOffset: Int = sourceOffsetInChapter
+            activeTranslationText = nil
+            paginator.invalidate(chapter: chapter)
+            if !isScrollMode { ref = paginator.refForSourceOffset(chapter: chapter, sourceOffset: sourceOffset) }
+            version += 1
+            if translationStore.readerEnabled { translationStore.prefetch(book: book, around: chapter) }
+        }
+        .compatOnChange(of: translationStore.lastCacheEvent) { event in
+            guard let event, event.bookKey == NovelStore.canonicalKey(for: book), book.chapters.indices.contains(event.chapter) else { return }
+            if event.chapter == ref.chapter {
+                let chapter = event.chapter
+                let eventRevision = event.revision
+                let refresh = {
+                    guard event.bookKey == NovelStore.canonicalKey(for: book),
+                          event.chapter == ref.chapter,
+                          translationStore.cacheRevision >= eventRevision else { return }
+                    let original = store.chapterText(book, chapter)
+                    guard translationStore.storedText(book: book, chapter: chapter, original: original) != nil else { return }
+                    let sourceOffset = sourceOffsetInChapter
+                    paginator.invalidate(chapter: chapter)
+                    activeTranslationText = translationStore.cachedText(book: book, chapter: chapter, original: original)
+                    if !isScrollMode { ref = paginator.refForSourceOffset(chapter: chapter, sourceOffset: sourceOffset) }
+                    version += 1
+                }
+                if isScrollMode {
+                    paginator.invalidate(chapter: chapter)
+                    let original = store.chapterText(book, chapter)
+                    activeTranslationText = translationStore.cachedText(book: book, chapter: chapter, original: original)
+                    version += 1
+                } else {
+                    handle.controller?.whenPageIdle(refresh)
+                }
+            } else {
+                paginator.invalidate(chapter: event.chapter)
+                if abs(event.chapter - ref.chapter) <= 1 {
+                    handle.controller?.whenPageIdle { handle.controller?.reloadNeighbours() }
+                }
+            }
+        }
         .onDisappear {
             MusicPlayerEngine.shared.leaveImmersive("novelReader")
             relayoutTask?.cancel()
             loader.cancelPrefetch(book)
+            translationStore.cancelPrefetch(book: book)
             store.addReadTime(book, Date().timeIntervalSince(opened))
             speaker.stop()
             if brightnessTouched, let orig = savedBrightness { screen?.brightness = orig }
@@ -390,6 +462,19 @@ struct NovelReaderView: View {
             // WeRead shows the hint briefly when a book opens.
             try? await Task.sleep(for: .seconds(3))
             withAnimation(.easeOut(duration: 0.6)) { hint = false }
+        }
+        .task(id: "\(book.id)-\(ref.chapter)-\(translationStore.configurationRevision)-\(translationStore.readerEnabled)") {
+            let requestedBook = book
+            let requestedChapter = ref.chapter
+            let requestID = "\(requestedBook.id)-\(requestedChapter)-\(translationStore.configurationRevision)-\(translationStore.readerEnabled)"
+            guard translationStore.readerEnabled, translationStore.isEnabled, requestedBook.chapters.indices.contains(requestedChapter) else { return }
+            if requestedBook.isWeb, !store.isCached(requestedBook, requestedChapter) {
+                try? await loader.load(requestedBook, requestedChapter)
+            }
+            guard !Task.isCancelled, requestID == "\(book.id)-\(ref.chapter)-\(translationStore.configurationRevision)-\(translationStore.readerEnabled)" else { return }
+            let original = store.chapterText(requestedBook, requestedChapter)
+            guard !original.isEmpty, translationStore.isEnabled else { return }
+            _ = await translationStore.translateAndCache(book: requestedBook, chapter: requestedChapter, original: original)
         }
         .task(id: autoTurn) {
             while autoTurn, !Task.isCancelled {
@@ -610,20 +695,23 @@ struct NovelReaderView: View {
                 .accessibilityIdentifier("novel.back")
                 Spacer(minLength: 0)
                 if book.isWeb {
-                    HStack(spacing: 0) {
-                        if let src = currentSource, LegadoReview.isEnabled(src) {
-                            Button { showReviews = true } label: {
-                                Label("段评", systemImage: "text.bubble")
-                                    .font(.system(size: 14, weight: .medium))
-                                    .padding(.leading, 14).padding(.trailing, 8).frame(minHeight: 46).contentShape(Rectangle())
+                    HStack(spacing: 8) {
+                        NovelTranslationButton(style: .glass)
+                        HStack(spacing: 0) {
+                            if let src = currentSource, LegadoReview.isEnabled(src) {
+                                Button { showReviews = true } label: {
+                                    Label("段评", systemImage: "text.bubble")
+                                        .font(.system(size: 14, weight: .medium))
+                                        .padding(.leading, 14).padding(.trailing, 8).frame(minHeight: 46).contentShape(Rectangle())
+                                }
                             }
+                            Button { save(); showSources = true } label: { Text("换源").font(.system(size: 15, weight: .medium)).padding(.leading, 14).padding(.trailing, 10).frame(minHeight: 46).contentShape(Rectangle()) }
+                            Button { showDownloads = true } label: { Image(systemName: "arrow.down.circle").font(.system(size: 19, weight: .medium)).padding(.leading, 8).padding(.trailing, 16).frame(minHeight: 46).contentShape(Rectangle()) }
+                                .accessibilityLabel("缓存与下载")
                         }
-                        Button { save(); showSources = true } label: { Text("换源").font(.system(size: 15, weight: .medium)).padding(.leading, 14).padding(.trailing, 10).frame(minHeight: 46).contentShape(Rectangle()) }
-                        Button { showDownloads = true } label: { Image(systemName: "arrow.down.circle").font(.system(size: 19, weight: .medium)).padding(.leading, 8).padding(.trailing, 16).frame(minHeight: 46).contentShape(Rectangle()) }
-                            .accessibilityLabel("缓存与下载")
+                        .foregroundStyle(pal.ink)
+                        .liquidGlassCapsule(tone: glassTone, interactive: true)
                     }
-                    .foregroundStyle(pal.ink)
-                    .liquidGlassCapsule(tone: glassTone, interactive: true)
                 }
             }
             .buttonStyle(GlassPress())

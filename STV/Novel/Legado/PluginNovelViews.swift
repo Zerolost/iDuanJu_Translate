@@ -44,6 +44,10 @@ struct PluginNovelBrowseView: View {
         categories.filter { ($0.group ?? "分类") == group }
     }
     private var provider: JSNovelProvider? { pluginID.isEmpty ? nil : JSNovelProvider(pluginID: pluginID) }
+    private func metadataEntry(_ item: PluginNovelItem) -> NovelMetadataTranslationEntry {
+        NovelMetadataTranslationEntry(sourceID: "plugin|\(pluginID)|\(item.id)", title: item.title, intro: item.desc)
+    }
+    private var pageMetadata: [NovelMetadataTranslationEntry] { items.map(metadataEntry) }
 
     var body: some View {
         NavigationStack {
@@ -61,6 +65,12 @@ struct PluginNovelBrowseView: View {
             .liquidTopBar { header }
             .dsAmbient(cool: true)
             .toolbar(.hidden, for: .navigationBar)
+            .overlay(alignment: .bottomTrailing) {
+                if !items.isEmpty {
+                    NovelMetadataTranslationPageButton(entries: pageMetadata)
+                        .padding(.trailing, 18).padding(.bottom, 24)
+                }
+            }
             .sheet(isPresented: $choosingSource) { sourceSheet }
             .task { reloadPlugins() }
             .task(id: pluginID) {
@@ -241,12 +251,14 @@ struct PluginNovelBrowseView: View {
                         .padding(.horizontal, 16).padding(.top, 8)
                 }
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    NavigationLink {
-                        PluginNovelDetailView(pluginID: pluginID, item: item)
-                    } label: {
-                        row(item)
+                    VStack(alignment: .leading, spacing: 0) {
+                        NavigationLink {
+                            PluginNovelDetailView(pluginID: pluginID, item: item)
+                        } label: {
+                            row(item)
+                        }
+                        .buttonStyle(PressScale(scale: 0.985))
                     }
-                    .buttonStyle(PressScale(scale: 0.985))
                     .overlay(alignment: .top) { if index > 0 { Hairline().padding(.leading, 78).padding(.trailing, 16) } }
                     .accessibilityIdentifier("novel.plugin.book.\(index)")
                     .onAppear {
@@ -349,7 +361,11 @@ struct PluginNovelBrowseView: View {
             WebCover(url: item.cover, title: item.title, author: item.author, corner: 8)
                 .frame(width: 62, height: 88)
             VStack(alignment: .leading, spacing: 5) {
-                Text(item.title).dsFont(15.5, .semibold).foregroundStyle(STVTheme.text).lineLimit(2)
+                NovelMetadataTranslationText(entry: metadataEntry(item), field: .title).dsFont(15.5, .semibold).foregroundStyle(STVTheme.text).lineLimit(2)
+                if !item.desc.isEmpty {
+                    NovelMetadataTranslationText(entry: metadataEntry(item), field: .intro)
+                        .font(.system(size: 12)).foregroundStyle(STVTheme.secondary).lineLimit(2)
+                }
                 if !item.author.isEmpty {
                     Text(item.author).font(.system(size: 12.5)).foregroundStyle(STVTheme.secondary).lineLimit(1)
                 }
@@ -491,6 +507,7 @@ struct PluginNovelDetailView: View {
     @State private var showToc = false
     @State private var showReviews = false
     @State private var listening = false
+    @StateObject private var metadataTranslation = NovelMetadataTranslationModel()
 
     init(pluginID: String, item: PluginNovelItem) {
         self.pluginID = pluginID
@@ -537,7 +554,13 @@ struct PluginNovelDetailView: View {
             let startIdx = onShelf.flatMap { store.progress[$0.id]?.chapter } ?? 0
             PluginNovelAudioView(pluginID: pluginID, book: detail, chapters: chapters, startIndex: startIdx)
         }
-        .task { await load() }
+        .sheet(isPresented: $listening) {
+          let startIdx = onShelf.flatMap { store.progress[$0.id]?.chapter } ?? 0
+          PluginNovelAudioView(pluginID: pluginID, book: detail, chapters: chapters, startIndex: startIdx)
+        }
+        .compatOnChange(of: "\(detail.title)\u{1F}\(intro)") { _ in metadataTranslation.updateInput(sourceID: "plugin|\(pluginID)|\(item.id)", title: detail.title, intro: intro) }
+        .task { metadataTranslation.updateInput(sourceID: "plugin|\(pluginID)|\(item.id)", title: detail.title, intro: intro); await load() }
+        .onDisappear { metadataTranslation.cancel() }
     }
 
     private var head: some View {
@@ -545,7 +568,7 @@ struct PluginNovelDetailView: View {
             WebCover(url: detail.cover, title: detail.title, author: detail.author, corner: 10)
                 .frame(width: 104, height: 148)
             VStack(alignment: .leading, spacing: 7) {
-                Text(detail.title).dsFont(20, .heavy, relativeTo: .title3).foregroundStyle(STVTheme.text).lineLimit(2)
+                Text(metadataTranslation.isShowingTranslation ? (metadataTranslation.translatedTitle ?? detail.title) : detail.title).dsFont(20, .heavy, relativeTo: .title3).foregroundStyle(STVTheme.text).lineLimit(2)
                 if !detail.author.isEmpty {
                     Text(detail.author).font(.system(size: 13)).foregroundStyle(STVTheme.secondary).lineLimit(1)
                 }
@@ -572,7 +595,7 @@ struct PluginNovelDetailView: View {
     private var introBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("简介").dsFont(15, .semibold)
-            Text(intro).font(.system(size: 13)).foregroundStyle(STVTheme.secondary)
+            Text(metadataTranslation.isShowingTranslation ? (metadataTranslation.translatedIntro ?? intro) : intro).font(.system(size: 13)).foregroundStyle(STVTheme.secondary)
                 .lineLimit(showToc ? nil : 6)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -580,7 +603,7 @@ struct PluginNovelDetailView: View {
     }
 
     private var actions: some View {
-        HStack(spacing: 10) {
+        VStack(spacing: 10) {
             Button {
                 DS.tick()
                 Task { await addAndRead() }
@@ -590,23 +613,29 @@ struct PluginNovelDetailView: View {
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity).frame(height: 46)
                     .background(Capsule().fill(STVTheme.accent))
+                    .contentShape(Capsule())
             }
             .buttonStyle(PressScale(scale: 0.98))
             .disabled(loading || chapters.isEmpty)
             .accessibilityIdentifier("novel.plugin.add")
 
-            if supportsListen {
-                Button { listening = true } label: { MiniButtonLabel(title: "听书") }
+            NovelMetadataTranslationButton(sourceID: "plugin|\(pluginID)|\(item.id)", title: detail.title, intro: intro, style: .detail, model: metadataTranslation)
+                .accessibilityIdentifier("novel.plugin.translation")
+
+            HStack(spacing: 8) {
+                if supportsListen {
+                    Button { listening = true } label: { MiniButtonLabel(title: "听书") }
+                        .buttonStyle(PressScale())
+                        .accessibilityIdentifier("novel.plugin.listen")
+                }
+                if provider.supports("reviews") {
+                    Button { showReviews = true } label: { MiniButtonLabel(title: "书评") }
+                        .buttonStyle(PressScale())
+                }
+                Button { showToc = true } label: { MiniButtonLabel(title: "目录 \(chapters.count)") }
                     .buttonStyle(PressScale())
-                    .accessibilityIdentifier("novel.plugin.listen")
+                    .accessibilityIdentifier("novel.plugin.toc")
             }
-            if provider.supports("reviews") {
-                Button { showReviews = true } label: { MiniButtonLabel(title: "书评") }
-                    .buttonStyle(PressScale())
-            }
-            Button { showToc = true } label: { MiniButtonLabel(title: "目录 \(chapters.count)") }
-                .buttonStyle(PressScale())
-                .accessibilityIdentifier("novel.plugin.toc")
         }
         .padding(.horizontal, 16)
     }

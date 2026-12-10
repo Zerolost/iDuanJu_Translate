@@ -47,8 +47,7 @@ struct MangaHomeView: View {
                     if let error { Text(error).dsFont(13, relativeTo: .footnote).foregroundStyle(STVTheme.accentWarm).padding(.horizontal, 16) }
                     LazyVGrid(columns: layout.posterGridItems(spacing: 10), spacing: 16) {
                         ForEach(items) { m in
-                            NavigationLink(value: Route.manga(m)) { MangaCell(item: m) }.buttonStyle(PressScale(scale: 0.97))
-                                .accessibilityIdentifier("manga.cell.\(m.mangaId)")
+                            MangaCatalogEntry(item: m)
                                 .onAppear { if hasMore, !loading, m.id == items.last?.id { Task { await load(more: true) } } }
                         }
                         if loading && items.isEmpty {
@@ -65,8 +64,7 @@ struct MangaHomeView: View {
                     categoryRow(prov)
                     LazyVGrid(columns: layout.posterGridItems(spacing: 10), spacing: 16) {
                         ForEach(items) { m in
-                            NavigationLink(value: Route.manga(m)) { MangaCell(item: m) }.buttonStyle(PressScale(scale: 0.97))
-                                .accessibilityIdentifier("manga.cell.\(m.mangaId)")
+                            MangaCatalogEntry(item: m)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -135,6 +133,14 @@ struct MangaHomeView: View {
         .onAppear { refreshSources() }
         .onReceive(PluginStore.shared.objectWillChange.receive(on: DispatchQueue.main)) { _ in refreshSources() }
         .onReceive(SourceGate.shared.objectWillChange.receive(on: DispatchQueue.main)) { _ in refreshSources() }
+        .overlay(alignment: .bottomTrailing) {
+            if !items.isEmpty {
+                NovelMetadataTranslationPageButton(entries: items.map { item in
+                    NovelMetadataTranslationEntry(sourceID: item.id, title: item.title, intro: "")
+                })
+                .padding(.trailing, 18).padding(.bottom, 84)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("manga.home")
     }
@@ -291,15 +297,70 @@ private struct MangaContinueRow: View {
     }
 }
 
+private struct MangaMetadataTranslationControl: View {
+    @ObservedObject var model: NovelMetadataTranslationModel
+    @State private var showingSettings = false
+    @State private var longPressTriggered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                if longPressTriggered || showingSettings { longPressTriggered = false }
+                else { model.translateOrToggle() }
+            } label: {
+                Label(model.isTranslating ? "正在翻译…" : model.isShowingTranslation ? "显示原文" : "翻译作品信息", systemImage: model.isTranslating ? "hourglass" : "character.book.closed")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(STVTheme.accent)
+                    .padding(.horizontal, 9).padding(.vertical, 6)
+                    .background(Capsule().fill(STVTheme.accent.opacity(0.10)))
+            }
+            .buttonStyle(PressScale(scale: 0.96))
+            .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in
+                longPressTriggered = true
+                showingSettings = true
+            })
+            .accessibilityLabel("翻译作品标题与简介")
+            .accessibilityIdentifier("manga.metadata.translation")
+            if let message = model.message {
+                Text(message).font(.caption2).foregroundStyle(STVTheme.accentWarm)
+            }
+        }
+        .sheet(isPresented: $showingSettings, onDismiss: {
+            longPressTriggered = false
+            model.refreshConfiguration()
+        }) { NovelTranslationSettingsView() }
+    }
+}
+
+private struct MangaCatalogEntry: View {
+    let item: MangaItem
+    @StateObject private var model = NovelMetadataTranslationModel()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            NavigationLink(value: Route.manga(item)) {
+                MangaCell(item: item, displayedTitle: model.isShowingTranslation ? model.translatedTitle : nil)
+            }
+            .buttonStyle(PressScale(scale: 0.97))
+            .accessibilityIdentifier("manga.cell.\(item.mangaId)")
+            MangaMetadataTranslationControl(model: model)
+        }
+        .onAppear { model.updateInput(sourceID: item.id, title: item.title, intro: "") }
+        .onDisappear { model.cancel() }
+    }
+}
+
 struct MangaCell: View {
     @Environment(\.zoomNS) private var ns
     let item: MangaItem
+    var displayedTitle: String? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Color.clear.aspectRatio(3 / 4, contentMode: .fit)
                 .overlay { CoverView(url: item.cover, headers: item.source.provider.imageHeaders, corner: 12, maxPixelSize: CoverPixels.poster) }
                 .zoomSource("manga:" + item.id, ns)
-            Text(item.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(STVTheme.text).lineLimit(1).padding(.top, 3)
+            NovelMetadataTranslationText(entry: NovelMetadataTranslationEntry(sourceID: item.id, title: item.title, intro: ""), field: .title, override: displayedTitle)
+                .font(.system(size: 13, weight: .semibold)).foregroundStyle(STVTheme.text).lineLimit(1).padding(.top, 3)
             Text(item.tags.prefix(2).joined(separator: " · ").isEmpty ? item.author : item.tags.prefix(2).joined(separator: " · "))
                 .font(.system(size: 11.5)).foregroundStyle(STVTheme.secondary).lineLimit(1)
         }
@@ -327,7 +388,7 @@ struct MangaLibraryView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         DSSectionHeader(title: "收藏", note: "\(favorites.count)")
                         LazyVGrid(columns: layout.posterGridItems(spacing: 10), spacing: 16) {
-                            ForEach(favorites) { m in NavigationLink(value: Route.manga(m)) { MangaCell(item: m) }.buttonStyle(PressScale(scale: 0.97)) }
+                            ForEach(favorites) { m in MangaCatalogEntry(item: m) }
                         }
                         .padding(.horizontal, 16)
                     }
@@ -421,8 +482,13 @@ struct MangaDetailView: View {
     @State private var ascending = true
     @State private var descOpen = false
     @State private var reader: ReaderTarget?
+    @StateObject private var metadataTranslation = NovelMetadataTranslationModel()
     @ObservedObject private var store = MangaStore.shared
     private var provider: MangaProvider { MangaFixtures.provider ?? item.source.provider }
+
+    private var metadataTitle: String { detail?.item.title ?? item.title }
+    private var metadataIntro: String { detail?.desc ?? "" }
+    private var metadataIdentity: String { [item.id, metadataTitle, metadataIntro].joined(separator: "\u{1F}") }
 
     struct ReaderTarget: Identifiable { let chapters: [MangaChapter]; let index: Int; let page: Int; var id: Int { index } }
 
@@ -431,8 +497,10 @@ struct MangaDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 hero
                 actions
+                MangaMetadataTranslationControl(model: metadataTranslation)
+                    .padding(.horizontal, 20)
                 if let d = detail, !d.desc.isEmpty {
-                    Text(d.desc).dsFont(14, relativeTo: .subheadline).foregroundStyle(STVTheme.secondary).lineSpacing(4).lineLimit(descOpen ? nil : 4)
+                    Text(metadataTranslation.isShowingTranslation ? metadataTranslation.translatedIntro ?? d.desc : d.desc).dsFont(14, relativeTo: .subheadline).foregroundStyle(STVTheme.secondary).lineSpacing(4).lineLimit(descOpen ? nil : 4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle()).onTapGesture { withAnimation(DS.panel) { descOpen.toggle() } }
                         .padding(.horizontal, 20)
@@ -459,20 +527,26 @@ struct MangaDetailView: View {
         .task {
             do { detail = try await provider.detail(item) } catch { self.error = error.localizedDescription }
         }
+        .onAppear { metadataTranslation.updateInput(sourceID: item.id, title: metadataTitle, intro: metadataIntro) }
+        .compatOnChange(of: metadataIdentity) { _ in metadataTranslation.updateInput(sourceID: item.id, title: metadataTitle, intro: metadataIntro) }
+        .onDisappear { metadataTranslation.cancel() }
         .fullScreenCover(item: $reader) { r in MangaReaderView(item: detail?.item ?? item, chapters: r.chapters, index: r.index, startPage: r.page) }
     }
 
     private var hero: some View {
-        HStack(alignment: .bottom, spacing: 16) {
+        HStack(alignment: .top, spacing: 16) {
             CoverView(url: detail?.item.cover ?? item.cover, headers: provider.imageHeaders, corner: 14, maxPixelSize: CoverPixels.poster, fallback: item.cover).frame(width: 116, height: 155)
                 .background { RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black.shadow(.drop(color: .black.opacity(0.28), radius: 12, y: 8))).padding(1) }
+                .accessibilityIdentifier("manga.detail.cover")
             VStack(alignment: .leading, spacing: 7) {
                 DSStatus(text: item.source.label, tone: .accent)
-                Text(detail?.item.title ?? item.title).dsFont(22, .heavy, relativeTo: .title2).foregroundStyle(STVTheme.text).lineLimit(3)
+                Text(metadataTranslation.isShowingTranslation ? metadataTranslation.translatedTitle ?? metadataTitle : metadataTitle).dsFont(22, .heavy, relativeTo: .title2).foregroundStyle(STVTheme.text).lineLimit(3)
                 if let a = detail?.item.author ?? Optional(item.author), !a.isEmpty { Text(a).dsFont(14, relativeTo: .subheadline).foregroundStyle(STVTheme.secondary) }
                 Text(([detail?.status ?? ""] + (detail?.item.tags ?? item.tags)).filter { !$0.isEmpty }.prefix(5).joined(separator: " · "))
                     .dsFont(12, relativeTo: .caption).foregroundStyle(STVTheme.secondary).lineLimit(2)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("manga.detail.metadata")
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 20).padding(.top, 8)
@@ -484,19 +558,25 @@ struct MangaDetailView: View {
                 if let d = detail, !d.chapters.isEmpty { readButton(d) }
                 let on = store.isFavorite(item)
                 Button { withAnimation(DS.press) { store.toggleFavorite(detail?.item ?? item) } } label: {
-                    Image(systemName: on ? "heart.fill" : "heart").font(.system(size: 19, weight: .semibold)).foregroundStyle(on ? STVTheme.favorite : STVTheme.text)
-                        .compatSymbolReplace().frame(width: 50, height: 50)
-                        .background {
-                            if on {
-                                Circle().fill(STVTheme.favoriteSoft).overlay(Circle().strokeBorder(STVTheme.favoriteLine, lineWidth: 1))
-                            } else {
-                                Circle().fill(Color.clear).liquidGlass(Circle(), interactive: true)
-                            }
+                    Circle()
+                        .fill(on ? STVTheme.favoriteSoft : Color.clear)
+                        .frame(width: 50, height: 50)
+                        .liquidGlass(Circle(), interactive: true)
+                        .overlay {
+                            if on { Circle().strokeBorder(STVTheme.favoriteLine, lineWidth: 1) }
+                            Image(systemName: on ? "heart.fill" : "heart")
+                                .font(.system(size: 19, weight: .semibold))
+                                .symbolRenderingMode(.monochrome)
+                                .foregroundStyle(on ? STVTheme.favorite : STVTheme.text)
                         }
                         .contentShape(Circle())
                 }
+                .frame(width: 50, height: 50)
+                .fixedSize()
+                .layoutPriority(1)
                 .buttonStyle(GlassPress()).accessibilityLabel(on ? "取消收藏" : "收藏").accessibilityIdentifier("manga.favorite")
             }
+            .frame(maxWidth: .infinity)
         }
         .padding(.horizontal, 20)
     }
@@ -560,6 +640,12 @@ struct MangaReaderView: View {
     @State private var scale: CGFloat = 1
     @State private var baseScale: CGFloat = 1
     @State private var visible: Set<Int> = []
+    @State private var positionedChapter: String?
+    @State private var initialScrollPage = 0
+    @State private var showTranslationSettings = false
+    @State private var longPressTriggered = false
+    @StateObject private var translationController = MangaTranslationController()
+    private let translationSettings = NovelTranslationStore.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutMetrics) private var layout
@@ -579,22 +665,102 @@ struct MangaReaderView: View {
                     }
                 }
                 else { DSLoading(tint: .white.opacity(0.8)) }
-            } else if vertical { verticalReader } else { pagedReader }
+            } else if vertical { verticalReader.id(chapter.chapterId) } else { pagedReader.id(chapter.chapterId) }
             if chrome { overlay.transition(.opacity) }
         }
         .animation(DS.motion(DS.panel, reduce: reduceMotion), value: chrome)
+        .alert("漫画翻译", isPresented: $translationController.showAlert) {
+            Button("好", role: .cancel) { }
+        } message: {
+            Text(translationController.alertMessage)
+        }
         .statusBarHidden(!chrome)
         .task(id: index) { await load() }
+        .onReceive(translationSettings.$configuration.removeDuplicates()) { _ in translationController.configurationDidChange(); refreshTranslationTargets() }
         .compatOnChange(of: page) { p in
+            zoomed = false
+            if !vertical { translationController.selectPage(pageKey(p)); refreshTranslationTargets() }
             store.record(item, chapter, page: p, of: pages.count)
             preload(from: p)
         }
+        .sheet(isPresented: $showTranslationSettings, onDismiss: {
+            longPressTriggered = false
+            translationController.configurationDidChange()
+            refreshTranslationTargets()
+        }) { NovelTranslationSettingsView() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("manga.reader")
         .stvLocalColorScheme(.dark)
-        .compatOnChange(of: vertical) { visible = [] }
+        .compatOnChange(of: vertical) {
+            visible = []
+            zoomed = false
+            scale = 1
+            baseScale = 1
+            positionedChapter = nil
+            initialScrollPage = page
+            translationController.selectPage(vertical ? pageKey(page) : nil)
+            refreshTranslationTargets()
+        }
         .onAppear { MusicPlayerEngine.shared.enterImmersive("mangaReader") }
         .onDisappear { MusicPlayerEngine.shared.leaveImmersive("mangaReader") }
+    }
+
+    private var translationToggle: some View {
+        Button {
+            if longPressTriggered || showTranslationSettings {
+                longPressTriggered = false
+            } else {
+                translationController.setAutomaticMode(!translationController.automaticMode)
+                refreshTranslationTargets()
+                DS.tick()
+            }
+        } label: {
+            Image(systemName: translationController.automaticMode ? "translate" : "character.book.closed")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(translationController.automaticMode ? STVTheme.accent : .white)
+                .frame(width: 46, height: 46)
+                .background(.ultraThinMaterial, in: Circle())
+                .background(Color.black.opacity(0.22), in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.7))
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScale(scale: 0.94))
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in
+            longPressTriggered = true
+            showTranslationSettings = true
+        })
+        .accessibilityLabel(translationController.automaticMode ? "关闭漫画自动翻译" : "开启漫画自动翻译")
+        .accessibilityHint("点按切换自动翻译，长按打开翻译设置")
+        .accessibilityIdentifier("manga.translation")
+    }
+
+    private func pageZoomBinding(_ pageIndex: Int) -> Binding<Bool> {
+        Binding(get: { page == pageIndex && zoomed }, set: { value in
+            if page == pageIndex, zoomed != value { zoomed = value }
+        })
+    }
+
+    private func pageKey(_ pageIndex: Int) -> String {
+        "\(item.id)#\(chapter.chapterId)#\(pageIndex)"
+    }
+
+    private func refreshTranslationTargets() {
+        guard !pages.isEmpty else {
+            translationController.updateVisiblePages([], selectedPageKey: nil)
+            return
+        }
+        var targets = Set<Int>()
+        let visiblePages = vertical ? (visible.isEmpty ? [page] : Array(visible)) : [page]
+        for index in visiblePages {
+            for candidate in (index - 1)...(index + 1) where pages.indices.contains(candidate) {
+                targets.insert(candidate)
+            }
+        }
+        let context = "漫画：\(item.title)；章节：\(chapter.title)。结合场景理解对白和角色语气，保持简洁。"
+        let requests = targets.sorted().map { pageIndex in
+            MangaTranslationRequest(pageKey: pageKey(pageIndex), url: pages[pageIndex], headers: provider.imageHeaders, context: context)
+        }
+        translationController.updateVisiblePages(requests, selectedPageKey: pageKey(page))
     }
 
     private var verticalReader: some View {
@@ -605,11 +771,22 @@ struct MangaReaderView: View {
                 ScrollView(scale > 1.01 ? [.vertical, .horizontal] : .vertical) {
                     LazyVStack(spacing: 0) {
                         ForEach(pages.indices, id: \.self) { i in
-                            MangaPageImage(url: pages[i], headers: provider.imageHeaders)
+                            let chapterID = chapter.chapterId
+                            MangaTranslatedPageImage(url: pages[i], headers: provider.imageHeaders, pageKey: pageKey(i), mode: .vertical, pageState: translationController.pageState(for: pageKey(i)), zoomed: pageZoomBinding(i))
                                 .id(i)
-                                // Current page = topmost page on screen.
-                                .onAppear { visible.insert(i); page = visible.min() ?? i }
-                                .onDisappear { visible.remove(i); if let m = visible.min() { page = m } }
+                                .onAppear {
+                                    guard chapter.chapterId == chapterID, visible.insert(i).inserted else { return }
+                                    let current = visible.min() ?? i
+                                    if page != current { page = current }
+                                    refreshTranslationTargets()
+                                }
+                                .onDisappear {
+                                    guard chapter.chapterId == chapterID, visible.remove(i) != nil else { return }
+                                    if let current = visible.min() {
+                                        if page != current { page = current }
+                                    }
+                                    refreshTranslationTargets()
+                                }
                                 .accessibilityIdentifier("manga.page.\(i)")
                         }
                         chapterEnd
@@ -621,7 +798,11 @@ struct MangaReaderView: View {
             .gesture(MagnificationGesture().onChanged { scale = max(1, min(3, baseScale * $0)) }.onEnded { _ in baseScale = scale })
             .onTapGesture(count: 2) { withAnimation(DS.panel) { scale = scale > 1 ? 1 : 2; baseScale = scale } }
             .onTapGesture { chrome.toggle() }
-            .onAppear { let target = page; if target > 0 { proxy.scrollTo(target, anchor: .top) } }
+            .onAppear {
+                guard positionedChapter != chapter.chapterId else { return }
+                positionedChapter = chapter.chapterId
+                if initialScrollPage > 0 { proxy.scrollTo(initialScrollPage, anchor: .top) }
+            }
         }
     }
 
@@ -629,7 +810,7 @@ struct MangaReaderView: View {
         GeometryReader { geo in
             TabView(selection: $page) {
                 ForEach(pages.indices, id: \.self) { i in
-                    ZoomableImage(url: pages[i], headers: provider.imageHeaders, zoomed: $zoomed).tag(i)
+                    MangaTranslatedPageImage(url: pages[i], headers: provider.imageHeaders, pageKey: pageKey(i), mode: .paged, pageState: translationController.pageState(for: pageKey(i)), zoomed: pageZoomBinding(i)).tag(i)
                         .accessibilityIdentifier("manga.page.\(i)")
                 }
                 chapterEnd.tag(pages.count)
@@ -694,38 +875,74 @@ struct MangaReaderView: View {
                 .padding(.horizontal, 16)
                 .frame(maxWidth: 520)
                 .padding(.bottom, 8)
-            HStack(spacing: 4) {
-                transport("backward.end.fill", "上一章", enabled: index > 0) { index -= 1 }
-                Text(pages.isEmpty ? "" : "\(min(page, pages.count - 1) + 1) / \(pages.count)").font(.system(size: 14, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white).frame(minWidth: 84)
-                    .accessibilityIdentifier("manga.pageCounter")
-                transport("forward.end.fill", "下一章", enabled: index + 1 < chapters.count) { index += 1 }
+            GeometryReader { geometry in
+                let side: CGFloat = geometry.size.width < 360 ? 36 : geometry.size.width < 430 ? 42 : 52
+                let counterWidth: CGFloat = geometry.size.width < 360 ? 48 : geometry.size.width < 430 ? 58 : 68
+                let available = max(142, geometry.size.width - 150)
+                ZStack {
+                    HStack(spacing: 4) {
+                        transport("backward.end.fill", "上一章", enabled: index > 0, side: side) { index -= 1 }
+                        Text(pages.isEmpty ? "" : "\(min(page, pages.count - 1) + 1) / \(pages.count)")
+                            .font(.system(size: 14, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .frame(minWidth: counterWidth)
+                            .accessibilityIdentifier("manga.pageCounter")
+                        transport("forward.end.fill", "下一章", enabled: index + 1 < chapters.count, side: side) { index += 1 }
+                    }
+                    .padding(.horizontal, 6)
+                    .frame(maxWidth: min(220, available), minHeight: 52)
+                    .liquidGlassCapsule(tone: .clear, interactive: true, onMedia: true)
+                    .overlay(alignment: .trailing) {
+                        translationToggle
+                            .offset(x: 56)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.bottom, 10)
             }
-            .padding(.horizontal, 8).frame(height: 52)
-            .liquidGlassCapsule(tone: .clear, interactive: true, onMedia: true)
-            .padding(.bottom, 10)
+            .frame(height: 62)
+            .padding(.horizontal, 6)
         }
     }
 
-    private func transport(_ icon: String, _ label: String, enabled: Bool, _ f: @escaping () -> Void) -> some View {
-        Button(action: f) { Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white).frame(width: 52, height: 48).contentShape(Rectangle()) }
+    private func transport(_ icon: String, _ label: String, enabled: Bool, side: CGFloat = 52, _ f: @escaping () -> Void) -> some View {
+        Button(action: f) { Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white).frame(width: side, height: 48).contentShape(Rectangle()) }
             .buttonStyle(PressScale()).disabled(!enabled).opacity(enabled ? 1 : 0.35).accessibilityLabel(label)
     }
 
     private func load() async {
+        let loadingIndex = index
+        let loadingChapter = chapter
+        translationController.updateVisiblePages([], selectedPageKey: nil)
+        positionedChapter = nil
+        zoomed = false
+        scale = 1
+        baseScale = 1
         pages = []; error = nil; visible = []
         let loaded: [String]
-        if let local = store.localPages(item, chapter) { loaded = local }
-        else if let cached = chapterPagesCache[chapter.chapterId], !cached.isEmpty { loaded = cached }
+        if let local = store.localPages(item, loadingChapter) { loaded = local }
+        else if let cached = chapterPagesCache[loadingChapter.chapterId], !cached.isEmpty { loaded = cached }
         else {
             do {
-                loaded = try await provider.pages(item, chapter)
-                chapterPagesCache[chapter.chapterId] = loaded
-            } catch { self.error = error.localizedDescription; return }
+                loaded = try await provider.pages(item, loadingChapter)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, index == loadingIndex else { return }
+                self.error = error.localizedDescription
+                return
+            }
         }
+        guard !Task.isCancelled, index == loadingIndex else { return }
+        chapterPagesCache[loadingChapter.chapterId] = loaded
         if startChapter == nil { startChapter = index }
         let initialPage = index == startChapter ? min(startPage, max(0, loaded.count - 1)) : 0
+        if loaded.indices.contains(initialPage) {
+            _ = try? await MangaPageImageCache.shared.image(url: loaded[initialPage], headers: provider.imageHeaders)
+        }
+        guard !Task.isCancelled, index == loadingIndex else { return }
         page = initialPage
+        initialScrollPage = initialPage
         pages = loaded
         store.record(item, chapter, page: initialPage, of: loaded.count)
         preload(from: initialPage)
@@ -735,14 +952,14 @@ struct MangaReaderView: View {
     private func preload(from p: Int) {
         let next = pages.dropFirst(p + 1).prefix(6)
         let h = provider.imageHeaders
-        for u in next { Task { _ = try? await CoverStore.shared.image(url: u, headers: h, maxWidth: 1800) } }
+        for u in next { Task { _ = try? await MangaPageImageCache.shared.image(url: u, headers: h) } }
 
         guard index + 1 < chapters.count else { return }
         let remaining = pages.count - (p + 1)
         guard remaining <= 5 || pages.count <= 6 else { return }
         let nextChapter = chapters[index + 1]
         if let cached = chapterPagesCache[nextChapter.chapterId] {
-            for u in cached.prefix(4) { Task { _ = try? await CoverStore.shared.image(url: u, headers: h, maxWidth: 1800) } }
+            for u in cached.prefix(4) { Task { _ = try? await MangaPageImageCache.shared.image(url: u, headers: h) } }
             return
         }
         guard prefetchingChapters.insert(nextChapter.chapterId).inserted else { return }
@@ -756,7 +973,7 @@ struct MangaReaderView: View {
                 prefetchingChapters.remove(nextChapter.chapterId)
                 if let list, !list.isEmpty {
                     chapterPagesCache[nextChapter.chapterId] = list
-                    for u in list.prefix(4) { Task { _ = try? await CoverStore.shared.image(url: u, headers: h, maxWidth: 1800) } }
+                    for u in list.prefix(4) { Task { _ = try? await MangaPageImageCache.shared.image(url: u, headers: h) } }
                 }
             }
         }

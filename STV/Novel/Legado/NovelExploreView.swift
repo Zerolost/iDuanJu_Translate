@@ -125,6 +125,10 @@ struct NovelExploreView: View {
     private var groups: [String] { categories.reduce(into: [String]()) { if !$0.contains($1.group) { $0.append($1.group) } } }
     private var groupCategories: [LegadoClient.ExploreCategory] { categories.filter { $0.group == group && !$0.isControl } }
     private var currentSourceName: String { activeSource?.name ?? "选择书源" }
+    private func metadataEntry(_ item: ExploreItem) -> NovelMetadataTranslationEntry {
+        NovelMetadataTranslationEntry(sourceID: item.id, title: item.name, intro: item.intro)
+    }
+    private var pageMetadata: [NovelMetadataTranslationEntry] { items.map(metadataEntry) }
 
     @State private var searching = false
     @Namespace private var catUnderlineNS
@@ -146,6 +150,17 @@ struct NovelExploreView: View {
             .liquidTopBar { header(sources) }
             .dsAmbient(cool: true)
             .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                HStack {
+                    Spacer(minLength: 0)
+                    NovelMetadataTranslationPageButton(entries: pageMetadata)
+                }
+                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 10)
+                .background {
+                    LinearGradient(colors: [STVTheme.bg.opacity(0), STVTheme.bg.opacity(0.94)], startPoint: .top, endPoint: .bottom)
+                        .ignoresSafeArea(edges: .bottom)
+                }
+            }
             .navigationDestination(for: ExploreItem.self) { item in
                 switch item.kind {
                 case .legado(let legado): NovelWebDetailView(items: [legado])
@@ -341,7 +356,7 @@ struct NovelExploreView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         WebCover(url: item.cover, title: item.name, author: item.author, corner: 9, rank: index + 1)
                             .aspectRatio(0.71, contentMode: .fit)
-                        Text(item.name)
+                        NovelMetadataTranslationText(entry: metadataEntry(item), field: .title)
                             .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(STVTheme.text)
                             .lineLimit(1)
@@ -376,42 +391,44 @@ struct NovelExploreView: View {
         )
         let intro = item.intro.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ")
         let meta = [item.author, item.latest].filter { !$0.isEmpty }.joined(separator: " · ")
-        return HStack(spacing: 12) {
-            Text("\(rank)")
-                .font(.system(size: 19, weight: .heavy).italic())
-                .foregroundStyle(STVTheme.rankColor(rank))
-                .minimumScaleFactor(0.6)
-                .lineLimit(1)
-                .frame(width: 24)
-            WebCover(url: item.cover, title: item.name, author: item.author, corner: 7)
-                .frame(width: 56, height: 79)
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    Text(item.name)
-                        .font(.system(size: 15.5, weight: .bold))
-                        .foregroundStyle(STVTheme.text)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if !tags.isEmpty {
-                        HStack(spacing: 4) { ForEach(tags, id: \.self) { DSTag(text: $0) } }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Text("\(rank)")
+                    .font(.system(size: 19, weight: .heavy).italic())
+                    .foregroundStyle(STVTheme.rankColor(rank))
+                    .minimumScaleFactor(0.6)
+                    .lineLimit(1)
+                    .frame(width: 24)
+                WebCover(url: item.cover, title: item.name, author: item.author, corner: 7)
+                    .frame(width: 56, height: 79)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 8) {
+                        NovelMetadataTranslationText(entry: metadataEntry(item), field: .title)
+                            .font(.system(size: 15.5, weight: .bold))
+                            .foregroundStyle(STVTheme.text)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if !tags.isEmpty {
+                            HStack(spacing: 4) { ForEach(tags, id: \.self) { DSTag(text: $0) } }
+                        }
+                    }
+                    if !intro.isEmpty {
+                        NovelMetadataTranslationText(entry: metadataEntry(item), field: .intro)
+                            .font(.system(size: 12))
+                            .foregroundStyle(STVTheme.secondary)
+                            .lineLimit(1)
+                            .padding(.top, 4)
+                    }
+                    if !meta.isEmpty {
+                        Text(meta)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(STVTheme.tertiary)
+                            .lineLimit(1)
+                            .padding(.top, 4)
                     }
                 }
-                if !intro.isEmpty {
-                    Text(intro)
-                        .font(.system(size: 12))
-                        .foregroundStyle(STVTheme.secondary)
-                        .lineLimit(1)
-                        .padding(.top, 4)
-                }
-                if !meta.isEmpty {
-                    Text(meta)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(STVTheme.tertiary)
-                        .lineLimit(1)
-                        .padding(.top, 4)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

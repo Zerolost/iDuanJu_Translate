@@ -1,0 +1,509 @@
+import SwiftUI
+
+struct NovelTranslationModelManagerView: View {
+  @Environment(\.dismiss) private var dismiss
+  @Binding var configuration: NovelTranslationConfiguration
+  let key: String
+  let authorizationHeader: String
+  @State private var catalog: [NovelTranslationModelCatalogEntry] = []
+  @State private var selectedCatalogIDs: Set<String> = []
+  @State private var manualModelID = ""
+  @State private var fetching = false
+  @State private var catalogMessage: String?
+  @State private var editingModel: NovelTranslationModelProfile?
+
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 18) {
+          section("已添加模型") {
+            if configuration.models.isEmpty {
+              Text("尚未添加模型。可从接口获取列表，也可以手动添加模型 ID。")
+                .font(.system(size: 13)).foregroundStyle(STVTheme.secondary)
+            }
+            ForEach(configuration.models) { profile in
+              modelRow(profile)
+              if profile.identifier != configuration.models.last?.identifier { Divider().overlay(STVTheme.hairline) }
+            }
+          }
+
+          section("从服务商添加") {
+            Button {
+              Task { await fetchCatalog() }
+            } label: {
+              HStack(spacing: 9) {
+                if fetching { ProgressView().tint(STVTheme.accent) }
+                else { Image(systemName: "arrow.down.circle.fill").foregroundStyle(STVTheme.accent) }
+                Text(fetching ? "正在获取模型列表…" : "获取上游模型列表")
+                Spacer()
+                Image(systemName: "arrow.clockwise").foregroundStyle(STVTheme.secondary)
+              }
+              .font(.system(size: 14, weight: .semibold))
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(fetching)
+            .accessibilityIdentifier("translation.models.fetch")
+            Text("按当前 API 格式获取此 HTTPS 服务商的模型目录。仅向当前服务商发送凭据，不接受跨主机重定向。")
+              .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
+            if let catalogMessage {
+              Text(catalogMessage).font(.system(size: 12)).foregroundStyle(STVTheme.secondary).textSelection(.enabled)
+            }
+            if !catalog.isEmpty {
+              HStack {
+                Text("发现 \(catalog.count) 个模型").font(.system(size: 12, weight: .medium)).foregroundStyle(STVTheme.secondary)
+                Spacer()
+                Button("全选") { selectedCatalogIDs = Set(catalog.map(\.modelID)) }
+                  .font(.system(size: 12, weight: .semibold)).foregroundStyle(STVTheme.accent)
+                Button("清空") { selectedCatalogIDs.removeAll() }
+                  .font(.system(size: 12, weight: .semibold)).foregroundStyle(STVTheme.secondary)
+              }
+              ForEach(catalog) { entry in
+                Button {
+                  if selectedCatalogIDs.contains(entry.modelID) { selectedCatalogIDs.remove(entry.modelID) }
+                  else { selectedCatalogIDs.insert(entry.modelID) }
+                } label: {
+                  HStack(spacing: 10) {
+                    Image(systemName: selectedCatalogIDs.contains(entry.modelID) ? "checkmark.circle.fill" : "circle")
+                      .foregroundStyle(selectedCatalogIDs.contains(entry.modelID) ? STVTheme.accent : STVTheme.tertiary)
+                    VStack(alignment: .leading, spacing: 2) {
+                      Text(entry.displayName).font(.system(size: 13, weight: .medium)).foregroundStyle(STVTheme.text)
+                      Text(entry.modelID).font(.system(size: 11, design: .monospaced)).foregroundStyle(STVTheme.secondary)
+                    }
+                    Spacer(minLength: 0)
+                  }
+                  .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("translation.models.catalog.\(entry.modelID)")
+              }
+              Button(action: addSelectedCatalogModels) {
+                Label("添加所选模型（\(selectedCatalogIDs.count)）", systemImage: "plus.circle.fill")
+                  .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                  .frame(maxWidth: .infinity).frame(height: 46)
+                  .background(Capsule().fill(STVTheme.accent))
+              }
+              .buttonStyle(PressScale(scale: 0.98))
+              .disabled(selectedCatalogIDs.isEmpty)
+              .accessibilityIdentifier("translation.models.addSelected")
+            }
+          }
+
+          section("手动添加") {
+            TextField("模型 ID", text: $manualModelID)
+              .textInputAutocapitalization(.never)
+              .autocorrectionDisabled()
+              .accessibilityIdentifier("translation.models.manualID")
+            Button(action: addManualModel) {
+              Label("添加模型", systemImage: "plus")
+                .font(.system(size: 14, weight: .semibold)).foregroundStyle(STVTheme.accent)
+                .frame(maxWidth: .infinity, minHeight: 42)
+            }
+            .buttonStyle(.plain)
+            .disabled(manualModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          }
+        }
+        .padding(16)
+      }
+      .background(STVTheme.bg.ignoresSafeArea())
+      .navigationTitle("模型列表")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("完成") { dismiss() }.fontWeight(.semibold)
+        }
+      }
+      .sheet(item: $editingModel) { profile in
+        NovelTranslationModelDetailView(profile: profile, configuration: configuration, key: key, authorizationHeader: authorizationHeader) { updated in
+          var next = configuration
+          var saved = updated
+          let wasActive = next.model == profile.modelID
+          next.upsertModel(saved)
+          if wasActive && saved.isHidden {
+            next.model = next.models.first(where: { !$0.isHidden && $0.identifier != saved.identifier })?.modelID ?? ""
+          } else if wasActive {
+            next.model = saved.modelID
+          }
+          configuration = next
+          editingModel = nil
+        }
+      }
+    }
+  }
+
+  private func modelRow(_ profile: NovelTranslationModelProfile) -> some View {
+    HStack(spacing: 10) {
+      Button {
+        guard !profile.isHidden else { return }
+        configuration.model = profile.modelID
+      } label: {
+        HStack(spacing: 10) {
+          Image(systemName: configuration.model == profile.modelID ? "largecircle.fill.circle" : "circle")
+            .foregroundStyle(configuration.model == profile.modelID ? STVTheme.accent : STVTheme.tertiary)
+          VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+              Text(profile.displayName).font(.system(size: 14, weight: .semibold)).foregroundStyle(STVTheme.text)
+              if profile.isHidden { Text("隐藏").font(.system(size: 10, weight: .semibold)).foregroundStyle(STVTheme.secondary) }
+            }
+            Text(profile.modelID).font(.system(size: 11, design: .monospaced)).foregroundStyle(STVTheme.secondary).lineLimit(1)
+          }
+          Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(profile.isHidden)
+      .accessibilityIdentifier("translation.models.active.\(profile.modelID)")
+      Button { editingModel = profile } label: {
+        Image(systemName: "slider.horizontal.3")
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(STVTheme.accent)
+          .frame(width: 38, height: 38)
+          .liquidGlass(Circle(), interactive: true)
+      }
+      .buttonStyle(GlassPress())
+      .accessibilityLabel("设置 \(profile.displayName)")
+      .accessibilityIdentifier("translation.models.settings.\(profile.modelID)")
+      Button(role: .destructive) {
+        var next = configuration
+        next.removeModel(profile.identifier)
+        configuration = next
+      } label: {
+        Image(systemName: "minus.circle")
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(STVTheme.accentWarm)
+          .frame(width: 34, height: 38)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("移除 \(profile.displayName)")
+    }
+    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+      Button(role: .destructive) {
+        var next = configuration
+        next.removeModel(profile.identifier)
+        configuration = next
+      } label: { Label("移除", systemImage: "trash") }
+    }
+  }
+
+  @MainActor
+  private func fetchCatalog() async {
+    fetching = true
+    catalogMessage = nil
+    do {
+      catalog = try await NovelTranslationClient(config: configuration, key: key, authorizationHeader: authorizationHeader).models()
+      selectedCatalogIDs = Set(catalog.filter { entry in !configuration.models.contains(where: { $0.modelID == entry.modelID }) }.map(\.modelID))
+      catalogMessage = catalog.isEmpty ? "接口成功，但没有返回模型 ID。" : nil
+    } catch {
+      catalogMessage = "获取失败：\(error.localizedDescription)"
+    }
+    fetching = false
+  }
+
+  private func addSelectedCatalogModels() {
+    var next = configuration
+    for entry in catalog where selectedCatalogIDs.contains(entry.modelID) {
+      guard !next.models.contains(where: { $0.modelID == entry.modelID }) else { continue }
+      next.upsertModel(entry.makeProfile(providerName: configuration.providerName))
+    }
+    configuration = next
+    selectedCatalogIDs.removeAll()
+  }
+
+  private func addManualModel() {
+    let modelID = manualModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !modelID.isEmpty else { return }
+    var next = configuration
+    if let existing = next.models.first(where: { $0.modelID == modelID }) {
+      if existing.isHidden {
+        catalogMessage = "该模型已存在但已隐藏，请在模型设置中取消隐藏。"
+      } else {
+        next.setActiveModel(existing.modelID)
+        configuration = next
+        catalogMessage = "该模型已存在，已切换到现有档案。"
+      }
+      return
+    }
+    next.upsertModel(NovelTranslationModelProfile(modelID: modelID, providerName: configuration.providerName))
+    configuration = next
+    manualModelID = ""
+    catalogMessage = "已添加模型 \(modelID)"
+  }
+
+  private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(STVTheme.text)
+      VStack(alignment: .leading, spacing: 12) {
+        content()
+      }
+      .padding(14)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .liquidGlass(corner: 22, tone: .panel)
+    }
+  }
+}
+
+struct NovelTranslationModelDetailView: View {
+  @Environment(\.dismiss) private var dismiss
+  let profile: NovelTranslationModelProfile
+  let configuration: NovelTranslationConfiguration
+  let key: String
+  let authorizationHeader: String
+  let onSave: (NovelTranslationModelProfile) -> Void
+  @State private var modelID: String
+  @State private var displayName: String
+  @State private var providerName: String
+  @State private var contextWindow: String
+  @State private var maxOutputTokens: String
+  @State private var supportsReasoning: Bool
+  @State private var isHidden: Bool
+  @State private var supportsImageInput: Bool
+  @State private var supportsPDFInput: Bool
+  @State private var supportsAudioInput: Bool
+  @State private var supportsVideoInput: Bool
+  @State private var supportsImageOutput: Bool
+  @State private var supportsAudioOutput: Bool
+  @State private var testing = false
+  @State private var quickTestMessage = ""
+  @State private var showQuickTestResult = false
+
+  init(profile: NovelTranslationModelProfile, configuration: NovelTranslationConfiguration, key: String, authorizationHeader: String, onSave: @escaping (NovelTranslationModelProfile) -> Void) {
+    self.profile = profile
+    self.configuration = configuration
+    self.key = key
+    self.authorizationHeader = authorizationHeader
+    self.onSave = onSave
+    _modelID = State(initialValue: profile.modelID)
+    _displayName = State(initialValue: profile.displayName)
+    _providerName = State(initialValue: profile.providerName)
+    _contextWindow = State(initialValue: profile.contextWindow == 0 ? "" : String(profile.contextWindow))
+    _maxOutputTokens = State(initialValue: profile.maxOutputTokens == 0 ? "" : String(profile.maxOutputTokens))
+    _supportsReasoning = State(initialValue: profile.supportsReasoning)
+    _isHidden = State(initialValue: profile.isHidden)
+    _supportsImageInput = State(initialValue: profile.supportsImageInput)
+    _supportsPDFInput = State(initialValue: profile.supportsPDFInput)
+    _supportsAudioInput = State(initialValue: profile.supportsAudioInput)
+    _supportsVideoInput = State(initialValue: profile.supportsVideoInput)
+    _supportsImageOutput = State(initialValue: profile.supportsImageOutput)
+    _supportsAudioOutput = State(initialValue: profile.supportsAudioOutput)
+  }
+
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 18) {
+          section("标识") {
+            fieldRow("模型 ID") {
+              Text(profile.modelID)
+                .font(.system(size: 14, design: .monospaced))
+                .foregroundStyle(STVTheme.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .accessibilityIdentifier("translation.modelDetail.id")
+            }
+            Divider().overlay(STVTheme.hairline)
+            fieldRow("显示名称") {
+              TextField("显示名称", text: $displayName)
+                .multilineTextAlignment(.trailing)
+                .accessibilityIdentifier("translation.modelDetail.name")
+            }
+            Divider().overlay(STVTheme.hairline)
+            fieldRow("AI 服务商") {
+              TextField("服务商", text: $providerName)
+                .multilineTextAlignment(.trailing)
+                .accessibilityIdentifier("translation.modelDetail.provider")
+            }
+          }
+
+          section("功能特性") {
+            fieldRow("上下文窗口") {
+              TextField(profile.defaultContextWindow > 0 ? String(profile.defaultContextWindow) : "自动检测", text: $contextWindow)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .accessibilityIdentifier("translation.modelDetail.contextWindow")
+            }
+            Divider().overlay(STVTheme.hairline)
+            fieldRow("最大输出 Token 数") {
+              TextField(profile.defaultMaxOutputTokens > 0 ? String(profile.defaultMaxOutputTokens) : "服务商默认", text: $maxOutputTokens)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .accessibilityIdentifier("translation.modelDetail.maxOutputTokens")
+            }
+            Divider().overlay(STVTheme.hairline)
+            Toggle("深度思考", isOn: $supportsReasoning)
+              .tint(STVTheme.accent)
+              .accessibilityIdentifier("translation.modelDetail.reasoning")
+            Text("开启后，翻译设置中的思考强度会应用到支持该参数的请求。")
+              .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
+          }
+          Text("将上下文窗口留空以使用自动检测的值。最大输出 Token 留空则使用服务商默认值。")
+            .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
+            .padding(.horizontal, 16)
+
+          section("模型选择") {
+            Toggle("隐藏", isOn: $isHidden)
+              .tint(STVTheme.accent)
+              .accessibilityIdentifier("translation.modelDetail.hidden")
+            Text("隐藏的模型不会出现在当前模型选择器中。")
+              .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
+          }
+
+          section("输入模态") {
+            Toggle("图片输入", isOn: $supportsImageInput).tint(STVTheme.accent).accessibilityIdentifier("translation.modelDetail.imageInput")
+            Divider().overlay(STVTheme.hairline)
+            Toggle("PDF 输入", isOn: $supportsPDFInput).tint(STVTheme.accent).accessibilityIdentifier("translation.modelDetail.pdfInput")
+            Divider().overlay(STVTheme.hairline)
+            Toggle("音频输入", isOn: $supportsAudioInput).tint(STVTheme.accent).accessibilityIdentifier("translation.modelDetail.audioInput")
+            Divider().overlay(STVTheme.hairline)
+            Toggle("视频输入", isOn: $supportsVideoInput).tint(STVTheme.accent).accessibilityIdentifier("translation.modelDetail.videoInput")
+            Text("文本输入始终启用。")
+              .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
+          }
+
+          section("输出模态") {
+            Toggle("图片输出", isOn: $supportsImageOutput).tint(STVTheme.accent).accessibilityIdentifier("translation.modelDetail.imageOutput")
+            Divider().overlay(STVTheme.hairline)
+            Toggle("音频输出", isOn: $supportsAudioOutput).tint(STVTheme.accent).accessibilityIdentifier("translation.modelDetail.audioOutput")
+            Text("生成式输出能力仅记录在模型设置中，不会自动触发图像或音频生成请求。")
+              .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
+          }
+
+          Button(action: restoreDefaults) {
+            Label("恢复默认", systemImage: "arrow.counterclockwise")
+              .font(.system(size: 14, weight: .semibold)).foregroundStyle(.red)
+              .frame(maxWidth: .infinity, alignment: .leading).frame(height: 48)
+              .padding(.horizontal, 16)
+          }
+          .buttonStyle(PressScale(scale: 0.99))
+          .liquidGlass(corner: 22, tone: .panel)
+          .accessibilityIdentifier("translation.modelDetail.restoreDefaults")
+          Text("清除此模型的自定义能力设置，并恢复自动推断值。")
+            .font(.system(size: 12)).foregroundStyle(STVTheme.secondary).padding(.horizontal, 16)
+
+          Button {
+            Task { await quickTest() }
+          } label: {
+            HStack(spacing: 9) {
+              if testing { ProgressView().tint(.blue) }
+              else { Image(systemName: "bolt.badge.clock.fill") }
+              Text(testing ? "正在测试…" : "快速测试")
+              Spacer()
+            }
+            .font(.system(size: 14, weight: .semibold)).foregroundStyle(.blue)
+            .frame(maxWidth: .infinity).frame(height: 48).padding(.horizontal, 16)
+            .liquidGlass(corner: 22, tone: .panel)
+          }
+          .buttonStyle(PressScale(scale: 0.99))
+          .disabled(testing || modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          .accessibilityIdentifier("translation.modelDetail.quickTest")
+          Text("针对该模型发起一次短文本测试。此操作会向配置的服务商发送一条真实请求。")
+            .font(.system(size: 12)).foregroundStyle(STVTheme.secondary).padding(.horizontal, 16)
+        }
+        .padding(16)
+      }
+      .background(STVTheme.bg.ignoresSafeArea())
+      .navigationTitle("模型详情")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("取消") { dismiss() }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("保存") {
+            let updated = makeProfile()
+            onSave(updated)
+            dismiss()
+          }
+          .fontWeight(.semibold)
+          .disabled(modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          .accessibilityIdentifier("translation.modelDetail.save")
+        }
+      }
+      .alert("快速测试", isPresented: $showQuickTestResult) {
+        Button("完成", role: .cancel) { }
+      } message: {
+        Text(quickTestMessage)
+      }
+    }
+  }
+
+  private func makeProfile() -> NovelTranslationModelProfile {
+    NovelTranslationModelProfile(
+      identifier: profile.identifier,
+      modelID: profile.modelID,
+      displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+      providerName: providerName.trimmingCharacters(in: .whitespacesAndNewlines),
+      contextWindow: max(0, Int(contextWindow) ?? 0),
+      maxOutputTokens: max(0, Int(maxOutputTokens) ?? 0),
+      supportsReasoning: supportsReasoning,
+      isHidden: isHidden,
+      supportsImageInput: supportsImageInput,
+      supportsPDFInput: supportsPDFInput,
+      supportsAudioInput: supportsAudioInput,
+      supportsVideoInput: supportsVideoInput,
+      supportsImageOutput: supportsImageOutput,
+      supportsAudioOutput: supportsAudioOutput,
+      upstreamDefaults: profile.upstreamDefaults
+    )
+  }
+
+  private func restoreDefaults() {
+    let defaults: NovelTranslationModelProfile = profile.restoredDefaults()
+    modelID = profile.modelID
+    displayName = defaults.displayName
+    providerName = defaults.providerName
+    contextWindow = ""
+    maxOutputTokens = ""
+    supportsReasoning = defaults.supportsReasoning
+    isHidden = defaults.isHidden
+    supportsImageInput = defaults.supportsImageInput
+    supportsPDFInput = defaults.supportsPDFInput
+    supportsAudioInput = defaults.supportsAudioInput
+    supportsVideoInput = defaults.supportsVideoInput
+    supportsImageOutput = defaults.supportsImageOutput
+    supportsAudioOutput = defaults.supportsAudioOutput
+  }
+
+  @MainActor
+  private func quickTest() async {
+    testing = true
+    var testProfile: NovelTranslationModelProfile = makeProfile()
+    testProfile.isHidden = false
+    var testConfiguration: NovelTranslationConfiguration = configuration
+    testConfiguration.models = [testProfile]
+    testConfiguration.model = testProfile.modelID
+    testConfiguration.normalizeModels()
+    do {
+      let result = try await NovelTranslationClient(config: testConfiguration, key: key, authorizationHeader: authorizationHeader)
+        .snippet("请将短语 ‘A quiet evening’ 翻译成简体中文，只返回译文。")
+      quickTestMessage = "请求成功：\n\(result)"
+    } catch {
+      quickTestMessage = "请求失败：\n\(error.localizedDescription)"
+    }
+    testing = false
+    showQuickTestResult = true
+  }
+
+  private func fieldRow<Field: View>(_ title: String, @ViewBuilder field: () -> Field) -> some View {
+    HStack(spacing: 12) {
+      Text(title).font(.system(size: 14)).foregroundStyle(STVTheme.secondary)
+      Spacer(minLength: 8)
+      field().font(.system(size: 14, weight: .medium)).foregroundStyle(STVTheme.text)
+    }
+    .frame(minHeight: 40)
+  }
+
+  private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(STVTheme.text)
+      VStack(alignment: .leading, spacing: 12) {
+        content()
+      }
+      .padding(14)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .liquidGlass(corner: 22, tone: .panel)
+    }
+  }
+}

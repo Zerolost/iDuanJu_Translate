@@ -45,6 +45,7 @@ final class NovelPaginator {
     private var cache: [Int: (text: NSAttributedString, pages: [NSRange], placeholder: Bool)] = [:]
     private var scrollCache: [Int: (text: NSAttributedString, placeholder: Bool)] = [:]
     private let store = NovelStore.shared
+    private let translationStore = NovelTranslationStore.shared
 
     init(book: NovelBook) { self.book = book }
 
@@ -57,20 +58,45 @@ final class NovelPaginator {
         cache = [:]
         scrollCache = [:]
         generation += 1
+        warming.removeAll()
+        warmTickets.removeAll()
         return true
     }
 
     private var generation = 0
     private var warming: Set<Int> = []
+    private var warmTickets: [Int: UUID] = [:]
+
+    private func displayText(_ chapter: Int, _ original: String) -> String {
+        translationStore.cachedText(book: book, chapter: chapter, original: original) ?? original
+    }
+
+    func displayOffset(chapter: Int, sourceOffset: Int) -> Int {
+        let original: String = store.chapterText(book, chapter)
+        return translationStore.displayOffset(book: book, chapter: chapter, original: original, sourceOffset: sourceOffset)
+    }
+
+    func sourceOffset(chapter: Int, displayOffset: Int) -> Int {
+        let original: String = store.chapterText(book, chapter)
+        return translationStore.originalOffset(book: book, chapter: chapter, original: original, displayOffset: displayOffset)
+    }
+
+    func refForSourceOffset(chapter: Int, sourceOffset: Int) -> NovelPageRef {
+        ref(chapter: chapter, offset: displayOffset(chapter: chapter, sourceOffset: sourceOffset))
+    }
 
     /// Lays a neighbouring chapter out in the background. Paginating a whole chapter on the main thread was the hitch at every
     /// chapter boundary.
     func warm(_ i: Int) {
         guard let s = style, book.chapters.indices.contains(i), cache[i]?.placeholder != false, !warming.contains(i) else { return }
-        let title = book.chapters[i].title, raw = store.chapterText(book, i)
+        let title = book.chapters[i].title
+        let original = store.chapterText(book, i)
+        let raw = displayText(i, original)
         guard !raw.isEmpty else { return }   // 书源 chapter still to be fetched: the loader announces it
         let font = NovelFonts.font(s.fontID, size: s.fontSize), bold = NovelFonts.font(s.fontID, size: s.fontSize * 1.3, bold: true)
         let token = generation
+        let ticket = UUID()
+        warmTickets[i] = ticket
         warming.insert(i)
         Task { [weak self] in
             let out = await Task.detached(priority: .userInitiated) { () -> (NSAttributedString, [NSRange]) in
@@ -78,6 +104,8 @@ final class NovelPaginator {
                 return (a, NovelLayout.paginate(a, size: s.size))
             }.value
             guard let self else { return }
+            guard self.warmTickets[i] == ticket else { return }
+            self.warmTickets[i] = nil
             self.warming.remove(i)
             if token == self.generation, self.cache[i]?.placeholder != false { self.cache[i] = (out.0, out.1, false) }
         }
@@ -89,7 +117,8 @@ final class NovelPaginator {
         if let c = cache[i], (!c.placeholder || !store.isCached(book, i)) { return c.text }
         guard let s = style, book.chapters.indices.contains(i) else { return NSAttributedString() }
         let title = book.chapters[i].title
-        var raw = store.chapterText(book, i)
+        let original = store.chapterText(book, i)
+        var raw = displayText(i, original)
         var isPlaceholder = false
         if book.isWeb && raw.isEmpty {
             isPlaceholder = true
@@ -117,7 +146,8 @@ final class NovelPaginator {
         if let c = cache[i], (!c.placeholder || !store.isCached(book, i)) { return (c.text, c.pages) }
         guard let s = style, book.chapters.indices.contains(i) else { return (NSAttributedString(), [NSRange(location: 0, length: 0)]) }
         let title = book.chapters[i].title
-        var raw = store.chapterText(book, i)
+        let original = store.chapterText(book, i)
+        var raw = displayText(i, original)
         var isPlaceholder = false
         if book.isWeb && raw.isEmpty {
             isPlaceholder = true
@@ -140,10 +170,12 @@ final class NovelPaginator {
             cache.removeValue(forKey: i)
             scrollCache.removeValue(forKey: i)
             warming.remove(i)
+            warmTickets[i] = nil
         } else {
             cache = [:]
             scrollCache = [:]
             warming.removeAll()
+            warmTickets.removeAll()
             generation += 1
         }
     }
@@ -287,6 +319,23 @@ final class NovelPagerController: UIViewController, UIPageViewControllerDataSour
     private var under: NovelPageView?
     private var dragging: (forward: Bool, target: NovelPageRef)?
     private var coverToken = 0
+    private var pageTransitioning = false
+    private var pendingIdleActions: [() -> Void] = []
+
+    var isPageTransitioning: Bool { pageTransitioning }
+
+    func whenPageIdle(_ action: @escaping () -> Void) {
+        if pageTransitioning { pendingIdleActions.append(action) }
+        else { action() }
+    }
+
+    private func finishPageTransition() {
+        guard pageTransitioning else { return }
+        pageTransitioning = false
+        let actions = pendingIdleActions
+        pendingIdleActions.removeAll()
+        actions.forEach { $0() }
+    }
 
     init(paginator: NovelPaginator, start: NovelPageRef) {
         self.paginator = paginator
@@ -355,6 +404,10 @@ final class NovelPagerController: UIViewController, UIPageViewControllerDataSour
 
     func setStyle(_ s: NovelTurnStyle) {
         guard s != style else { return }
+        if pageTransitioning {
+            whenPageIdle { [weak self] in self?.setStyle(s) }
+            return
+        }
         style = s
         if isViewLoaded { build() }
     }
@@ -402,6 +455,10 @@ final class NovelPagerController: UIViewController, UIPageViewControllerDataSour
     }
 
     func show(_ r: NovelPageRef, forceRebuild: Bool = false) {
+        if pageTransitioning {
+            whenPageIdle { [weak self] in self?.show(r, forceRebuild: forceRebuild) }
+            return
+        }
         current = r
         coverToken += 1
         dragging = nil
@@ -439,7 +496,12 @@ final class NovelPagerController: UIViewController, UIPageViewControllerDataSour
 
     /// Flushes cached adjacent pages when a neighbouring web chapter arrives without disturbing the active page.
     func reloadNeighbours() {
-        guard isViewLoaded, dragging == nil else { return }
+        guard isViewLoaded else { return }
+        if pageTransitioning {
+            whenPageIdle { [weak self] in self?.reloadNeighbours() }
+            return
+        }
+        guard dragging == nil else { return }
         if let p = pvc {
             UIView.performWithoutAnimation {
                 p.dataSource = nil
@@ -463,14 +525,18 @@ final class NovelPagerController: UIViewController, UIPageViewControllerDataSour
 
     /// Animated turn in the current style (taps, 自动翻页, 听书).
     func turn(_ d: Int) {
-        guard dragging == nil, let target = d > 0 ? paginator.next(current) : paginator.prev(current) else { return }
+        guard !pageTransitioning, dragging == nil, let target = d > 0 ? paginator.next(current) : paginator.prev(current) else { return }
         switch style {
         case .curl, .slide:
             guard let p = pvc else { return }
-            p.setViewControllers([NovelPageVC(makePage(target))], direction: d > 0 ? .forward : .reverse, animated: true) { [weak self] _ in
-                self?.settle(target)
+            pageTransitioning = true
+            p.setViewControllers([NovelPageVC(makePage(target))], direction: d > 0 ? .forward : .reverse, animated: true) { [weak self] finished in
+                guard let self else { return }
+                if finished { self.settle(target) }
+                self.finishPageTransition()
             }
         case .cover:
+            pageTransitioning = true
             beginCover(forward: d > 0, target: target)
             finishCover(commit: true, velocity: 0)
         case .none, .scroll:
@@ -516,9 +582,13 @@ final class NovelPagerController: UIViewController, UIPageViewControllerDataSour
         return NovelPageVC(makePage(t))
     }
 
+    func pageViewController(_ pageViewController: UIPageViewController, willTransitionTo pendingViewControllers: [UIViewController]) {
+        pageTransitioning = true
+    }
+
     func pageViewController(_ p: UIPageViewController, didFinishAnimating finished: Bool, previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
-        guard completed, let r = (p.viewControllers?.first as? NovelPageVC)?.page.ref else { return }
-        settle(r)
+        if completed, let r = (p.viewControllers?.first as? NovelPageVC)?.page.ref { settle(r) }
+        finishPageTransition()
     }
 
     // MARK: 覆盖 / 无动画 (pan)
@@ -527,9 +597,11 @@ final class NovelPagerController: UIViewController, UIPageViewControllerDataSour
         let tx = g.translation(in: view).x
         switch g.state {
         case .began:
+            guard !pageTransitioning else { return }
             let forward = g.velocity(in: view).x < 0
             guard let target = forward ? paginator.next(current) : paginator.prev(current) else { return }
             if style == .none { dragging = (forward, target); return }
+            pageTransitioning = true
             beginCover(forward: forward, target: target)
         case .changed:
             guard let d = dragging, style == .cover else { return }
@@ -570,7 +642,11 @@ final class NovelPagerController: UIViewController, UIPageViewControllerDataSour
     }
 
     private func finishCover(commit: Bool, velocity: CGFloat) {
-        guard let d = dragging, let t = top, let n = under else { dragging = nil; return }
+        guard let d = dragging, let t = top, let n = under else {
+            dragging = nil
+            finishPageTransition()
+            return
+        }
         let token = coverToken
         let w = view.bounds.width
         UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
@@ -589,6 +665,7 @@ final class NovelPagerController: UIViewController, UIPageViewControllerDataSour
             }
             self.under = nil
             self.dragging = nil
+            self.finishPageTransition()
         }
     }
 
