@@ -8,6 +8,7 @@ struct NovelTranslationModelManagerView: View {
   @State private var catalog: [NovelTranslationModelCatalogEntry] = []
   @State private var selectedCatalogIDs: Set<String> = []
   @State private var manualModelID = ""
+  @FocusState private var manualModelFocused: Bool
   @State private var fetching = false
   @State private var catalogMessage: String?
   @State private var editingModel: NovelTranslationModelProfile?
@@ -93,6 +94,9 @@ struct NovelTranslationModelManagerView: View {
             TextField("模型 ID", text: $manualModelID)
               .textInputAutocapitalization(.never)
               .autocorrectionDisabled()
+              .focused($manualModelFocused)
+              .submitLabel(.done)
+              .onSubmit { manualModelFocused = false }
               .accessibilityIdentifier("translation.models.manualID")
             Button(action: addManualModel) {
               Label("添加模型", systemImage: "plus")
@@ -107,6 +111,8 @@ struct NovelTranslationModelManagerView: View {
         .padding(16)
       }
       .compatOnChange(of: configuration.models.map(\.modelID)) { _ in filterAddedCatalogModels() }
+      .scrollDismissesKeyboard(.interactively)
+      .accessibilityIdentifier("translation.models.scroll")
       .background(STVTheme.bg.ignoresSafeArea())
       .navigationTitle("模型列表")
       .navigationBarTitleDisplayMode(.inline)
@@ -467,6 +473,7 @@ struct NovelTranslationModelDetailView: View {
         .padding(16)
       }
       .background(STVTheme.bg.ignoresSafeArea())
+      .accessibilityIdentifier("translation.modelDetail.scroll")
       .navigationTitle("模型详情")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {

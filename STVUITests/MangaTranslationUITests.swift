@@ -16,10 +16,10 @@ final class MangaTranslationUITests: XCTestCase {
     app.descendants(matching: .any)[identifier].firstMatch
   }
 
-  private func tap(_ identifier: String) {
+  private func tap(_ identifier: String, in scrollViewIdentifier: String? = nil) {
     let target: XCUIElement = element(identifier)
     XCTAssertTrue(target.waitForExistence(timeout: 15))
-    scrollTo(target)
+    scrollTo(target, in: scrollViewIdentifier)
     target.tap()
   }
 
@@ -124,20 +124,30 @@ final class MangaTranslationUITests: XCTestCase {
     }
     XCTAssertFalse(element("translation.modelDetail.restoreDefaults").exists)
     screenshot("translation-model-details")
-    scrollTo(element("translation.modelDetail.hidden"))
+    scrollTo(element("translation.modelDetail.hidden"), in: "translation.modelDetail.scroll")
     screenshot("translation-model-capabilities")
-    scrollTo(element("translation.modelDetail.quickTest"))
+    scrollTo(element("translation.modelDetail.quickTest"), in: "translation.modelDetail.scroll")
     screenshot("translation-model-test-controls")
   }
 
-  private func scrollTo(_ target: XCUIElement, limit: Int = 5) {
+  private func scrollTo(_ target: XCUIElement, in scrollViewIdentifier: String? = nil, useFirstScrollView: Bool = false, limit: Int = 5) {
     guard !target.isHittable else { return }
+    let scrollView: XCUIElement?
+    if let scrollViewIdentifier {
+      let matchedScrollView = app.scrollViews[scrollViewIdentifier].firstMatch
+      XCTAssertTrue(matchedScrollView.waitForExistence(timeout: 10), scrollViewIdentifier)
+      scrollView = matchedScrollView
+    } else {
+      scrollView = useFirstScrollView ? app.scrollViews.firstMatch : nil
+    }
     for _: Int in 0..<limit {
-      app.swipeUp()
+      if let scrollView { scrollView.swipeUp() }
+      else { app.swipeUp() }
       if target.isHittable { return }
     }
     for _: Int in 0..<(limit * 2) {
-      app.swipeDown()
+      if let scrollView { scrollView.swipeDown() }
+      else { app.swipeDown() }
       if target.isHittable { return }
     }
     XCTAssertTrue(target.isHittable, target.identifier)
@@ -152,8 +162,8 @@ final class MangaTranslationUITests: XCTestCase {
     XCTAssertTrue(element("translation.settings.endpoint").waitForExistence(timeout: 10))
   }
 
-  private func replaceText(_ field: XCUIElement, with text: String) {
-    scrollTo(field)
+  private func replaceText(_ field: XCUIElement, with text: String, in scrollViewIdentifier: String? = nil) {
+    scrollTo(field, in: scrollViewIdentifier, useFirstScrollView: scrollViewIdentifier == nil)
     field.tap()
     if let value = field.value as? String, !value.isEmpty {
       field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count))
@@ -213,8 +223,9 @@ final class MangaTranslationUITests: XCTestCase {
     tap("translation.models.open")
     let manual: XCUIElement = element("translation.models.manualID")
     XCTAssertTrue(manual.waitForExistence(timeout: 10))
-    replaceText(manual, with: "gpt-4o-mini")
-    tap("translation.models.manualAdd")
+    replaceText(manual, with: "gpt-4o-mini", in: "translation.models.scroll")
+    manual.typeText(XCUIKeyboardKey.return.rawValue)
+    tap("translation.models.manualAdd", in: "translation.models.scroll")
     XCTAssertTrue(app.staticTexts["该模型已存在，已切换到现有档案。"].waitForExistence(timeout: 5))
     XCTAssertTrue(element("translation.models.settings.gpt-4o-mini").exists)
     screenshot("translation-model-duplicate-guard")
