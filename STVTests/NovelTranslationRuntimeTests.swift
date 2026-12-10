@@ -150,7 +150,8 @@ final class NovelTranslationRuntimeTests: XCTestCase {
         if let gate = translateGate { await gate.wait(Self.index(of: original)) }
         try Task.checkCancellation()
       } catch {
-        spy.recordCancel(Self.index(of: original))
+        let cancelledChapter: Int = Int(original.split(separator: "-").last ?? "0") ?? 0
+        spy.recordCancel(cancelledChapter)
         throw error
       }
       if !progressSteps.isEmpty {
