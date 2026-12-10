@@ -23,6 +23,16 @@ struct NovelTranslationModelProfile: Codable, Equatable, Identifiable {
   var id: String { identifier }
   var defaultContextWindow: Int { max(0, upstreamDefaults?.contextWindow ?? 0) }
   var defaultMaxOutputTokens: Int { max(0, upstreamDefaults?.maxOutputTokens ?? 0) }
+  var hasModifiedUpstreamDefaults: Bool {
+    guard let defaults: NovelTranslationModelDefaults = upstreamDefaults else { return false }
+    return displayName != defaults.displayName || providerName != defaults.providerName
+      || effectiveContextWindow != defaults.contextWindow || effectiveMaxOutputTokens != defaults.maxOutputTokens
+      || supportsReasoning != defaults.supportsReasoning || isHidden
+      || supportsImageInput != defaults.supportsImageInput || supportsPDFInput != defaults.supportsPDFInput
+      || supportsAudioInput != defaults.supportsAudioInput || supportsVideoInput != defaults.supportsVideoInput
+      || supportsImageOutput != defaults.supportsImageOutput || supportsAudioOutput != defaults.supportsAudioOutput
+  }
+
   var effectiveContextWindow: Int {
     contextWindow > 0 ? contextWindow : defaultContextWindow
   }
@@ -39,8 +49,8 @@ struct NovelTranslationModelProfile: Codable, Equatable, Identifiable {
     self.modelID = normalizedModelID
     self.displayName = normalizedDisplayName.isEmpty ? normalizedModelID : normalizedDisplayName
     self.providerName = normalizedProviderName.isEmpty ? "OpenAI" : normalizedProviderName
-    self.contextWindow = max(0, contextWindow)
-    self.maxOutputTokens = max(0, maxOutputTokens)
+    self.contextWindow = contextWindow > 0 ? contextWindow : max(0, upstreamDefaults?.contextWindow ?? 0)
+    self.maxOutputTokens = maxOutputTokens > 0 ? maxOutputTokens : max(0, upstreamDefaults?.maxOutputTokens ?? 0)
     self.supportsReasoning = supportsReasoning ?? upstreamDefaults?.supportsReasoning ?? Self.infersReasoning(normalizedModelID)
     self.isHidden = isHidden
     self.supportsImageInput = supportsImageInput
@@ -81,12 +91,14 @@ struct NovelTranslationModelProfile: Codable, Equatable, Identifiable {
   }
 
   func restoredDefaults() -> NovelTranslationModelProfile {
-    let defaults: NovelTranslationModelDefaults = upstreamDefaults ?? NovelTranslationModelDefaults(modelID: modelID, providerName: providerName)
+    guard let defaults: NovelTranslationModelDefaults = upstreamDefaults else { return self }
     return NovelTranslationModelProfile(
       identifier: identifier,
       modelID: modelID,
       displayName: defaults.displayName,
       providerName: defaults.providerName,
+      contextWindow: defaults.contextWindow,
+      maxOutputTokens: defaults.maxOutputTokens,
       supportsReasoning: defaults.supportsReasoning,
       supportsImageInput: defaults.supportsImageInput,
       supportsPDFInput: defaults.supportsPDFInput,
@@ -182,8 +194,8 @@ struct NovelTranslationModelCatalogEntry: Equatable, Identifiable {
       modelID: modelID,
       displayName: displayName,
       providerName: providerName,
-      contextWindow: 0,
-      maxOutputTokens: 0,
+      contextWindow: defaults.contextWindow,
+      maxOutputTokens: defaults.maxOutputTokens,
       supportsReasoning: defaults.supportsReasoning,
       supportsImageInput: defaults.supportsImageInput,
       supportsPDFInput: defaults.supportsPDFInput,
@@ -211,7 +223,7 @@ struct NovelTranslationConfiguration: Codable, Equatable {
   var userAgent: String
   var thinkingLevel: String
 
-  init(providerName: String = "OpenAI", endpoint: String = "https://api.openai.com/v1", model: String = "gpt-4o-mini", apiFormat: String = "openai", openAIRequestFormat: String = "completions", models: [NovelTranslationModelProfile]? = nil, preset: String = "保留人物语气和情绪，译文读起来像自然的中文小说。", prompt: String = "", source: String = "自动识别", target: String = "简体中文", prefetchCount: Int = 3, userAgent: String = "Mozilla/5.0", thinkingLevel: String = "auto") {
+  init(providerName: String = "OpenAI", endpoint: String = "https://api.openai.com/v1", model: String = "gpt-4o-mini", apiFormat: String = "openai", openAIRequestFormat: String = "completions", models: [NovelTranslationModelProfile]? = nil, preset: String = "保留人物语气和情绪，译文读起来像自然的中文小说。", prompt: String = "", source: String = "自动识别", target: String = "简体中文", prefetchCount: Int = 3, userAgent: String = "Mozilla/5.0", thinkingLevel: String = "off") {
     let normalizedProviderName: String = providerName.trimmingCharacters(in: .whitespacesAndNewlines)
     self.providerName = normalizedProviderName.isEmpty ? "OpenAI" : normalizedProviderName
     self.endpoint = endpoint
@@ -251,7 +263,7 @@ struct NovelTranslationConfiguration: Codable, Equatable {
       target: try container.decodeIfPresent(String.self, forKey: .target) ?? "简体中文",
       prefetchCount: try container.decodeIfPresent(Int.self, forKey: .prefetchCount) ?? 3,
       userAgent: try container.decodeIfPresent(String.self, forKey: .userAgent) ?? "Mozilla/5.0",
-      thinkingLevel: try container.decodeIfPresent(String.self, forKey: .thinkingLevel) ?? "auto"
+      thinkingLevel: try container.decodeIfPresent(String.self, forKey: .thinkingLevel) ?? "off"
     )
   }
 
@@ -399,6 +411,8 @@ final class NovelTranslationStore: ObservableObject {
         configurationFingerprint = next
         cancelAllTranslations()
         status = isEnabled ? .ready : .disabled
+      } else if oldValue.prefetchCount != configuration.prefetchCount {
+        replanPrefetch()
       }
     }
   }
@@ -413,14 +427,39 @@ final class NovelTranslationStore: ObservableObject {
   @Published private(set) var cacheRevision: Int = 0
   @Published private(set) var lastCacheEvent: NovelTranslationCacheEvent?
   @Published private(set) var activePrefetchCount: Int = 0
+  @Published private(set) var currentProgress: Double?
+
+  typealias ChapterLoader = @MainActor (NovelBook, Int) async throws -> String
+  typealias ChapterTranslator = @Sendable (NovelTranslationConfiguration, String, String, String, String, NovelTranslationProgress?) async throws -> String
+
+  private struct TranslationWork {
+    let ticket: UUID
+    let task: Task<String, Never>
+    let bookKey: String
+    let chapter: Int
+    var progress: Double
+  }
+
+  private struct ReaderWork {
+    let ticket: UUID
+    let task: Task<Void, Never>
+  }
 
   private let inMemoryCache: NSCache<NSString, NSString> = NSCache()
   private let defaults: UserDefaults
   private let fileManager: FileManager
+  private let chapterLoader: ChapterLoader
+  private let chapterTranslator: ChapterTranslator
+  private let keychainScope: String
   private var configurationFingerprint: String
-  private var workRevision = UUID()
-  private var runningPrefetch: [String: (UUID, Task<Void, Never>)] = [:]
-  private var inFlight: [String: (UUID, Task<String, Never>, String, Int, Bool)] = [:]
+  private var workRevision: UUID = UUID()
+  private var inFlight: [String: TranslationWork] = [:]
+  private var readerBook: NovelBook?
+  private var readerChapter: Int?
+  private var readerJobs: [Int: ReaderWork] = [:]
+  private var readerCompleted: Set<Int> = []
+  private var foregroundCache: String?
+  private var visibleUnit: UUID?
 
   private static let configurationKey = "stv.novel.translation.configuration"
   private static let readerEnabledKey = "stv.novel.translation.readerEnabled"
@@ -429,20 +468,49 @@ final class NovelTranslationStore: ObservableObject {
   private static let keychainService = "com.local.STV.novel.translation"
   private static let cacheDirectoryName = "translation"
 
-  private init(defaults: UserDefaults = .standard, fileManager: FileManager = .default) {
-    self.defaults = defaults
+  init(defaults: UserDefaults = .standard, fileManager: FileManager = .default, chapterLoader: ChapterLoader? = nil, chapterTranslator: ChapterTranslator? = nil, keychainScope: String = "") {
+    let resolvedDefaults: UserDefaults
+    let resolvedKeychainScope: String
+#if DEBUG
+    let testScope: String = ProcessInfo.processInfo.environment["STV_TRANSLATION_TEST_SCOPE"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !testScope.isEmpty && keychainScope.isEmpty {
+      resolvedDefaults = UserDefaults(suiteName: "com.local.STV.translation-ui-tests." + testScope) ?? defaults
+      resolvedKeychainScope = ".ui-test." + testScope
+    } else {
+      resolvedDefaults = defaults
+      resolvedKeychainScope = keychainScope
+    }
+#else
+    resolvedDefaults = defaults
+    resolvedKeychainScope = keychainScope
+#endif
+    self.defaults = resolvedDefaults
     self.fileManager = fileManager
+    self.keychainScope = resolvedKeychainScope
+    self.chapterLoader = chapterLoader ?? { (book: NovelBook, chapter: Int) -> String in
+      if book.isWeb, !NovelStore.shared.isCached(book, chapter) {
+        try await NovelWebLoader.shared.load(book, chapter)
+      }
+      try Task.checkCancellation()
+      return NovelStore.shared.chapterText(book, chapter)
+    }
+    self.chapterTranslator = chapterTranslator ?? { (config: NovelTranslationConfiguration, key: String, auth: String, original: String, title: String, progress: NovelTranslationProgress?) -> String in
+      try await NovelTranslationClient(config: config, key: key, authorizationHeader: auth).chapter(original, title: title, progress: progress)
+    }
     let initialConfiguration: NovelTranslationConfiguration
-    if let data = defaults.data(forKey: Self.configurationKey), let value = try? JSONDecoder().decode(NovelTranslationConfiguration.self, from: data) {
+    if let data = resolvedDefaults.data(forKey: Self.configurationKey), let value = try? JSONDecoder().decode(NovelTranslationConfiguration.self, from: data) {
       initialConfiguration = value
     } else {
       initialConfiguration = NovelTranslationConfiguration()
     }
     configuration = initialConfiguration
-    readerEnabled = defaults.bool(forKey: Self.readerEnabledKey)
+    readerEnabled = resolvedDefaults.bool(forKey: Self.readerEnabledKey)
     configurationFingerprint = Self.fingerprint(initialConfiguration)
-    status = Self.keychainValue(account: Self.keychainAccount) == nil && Self.keychainValue(account: Self.authHeaderKeychainAccount) == nil ? .disabled : .ready
+    status = Self.keychainValue(account: apiKeyAccount) == nil && Self.keychainValue(account: authHeaderAccount) == nil ? .disabled : .ready
   }
+
+  private var apiKeyAccount: String { Self.keychainAccount + keychainScope }
+  private var authHeaderAccount: String { Self.authHeaderKeychainAccount + keychainScope }
 
   var configurationRevision: String { configurationFingerprint + "-" + workRevision.uuidString }
   var isEnabled: Bool {
@@ -451,11 +519,12 @@ final class NovelTranslationStore: ObservableObject {
   var statusText: String { status.text }
 
   var apiKey: String {
-    get { Self.keychainValue(account: Self.keychainAccount) ?? "" }
+    get { Self.keychainValue(account: apiKeyAccount) ?? "" }
     set {
       let value: String = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-      if value.isEmpty { KeychainStore.delete(account: Self.keychainAccount) }
-      else { KeychainStore.set(value, account: Self.keychainAccount) }
+      guard value != apiKey else { return }
+      if value.isEmpty { KeychainStore.delete(account: apiKeyAccount) }
+      else { KeychainStore.set(value, account: apiKeyAccount) }
       cancelAllTranslations()
       status = isEnabled ? .ready : .disabled
     }
@@ -465,12 +534,14 @@ final class NovelTranslationStore: ObservableObject {
   func clearAPIKey() { apiKey = "" }
 
   var authorizationHeader: String {
-    get { Self.keychainValue(account: Self.authHeaderKeychainAccount) ?? "" }
+    get { Self.keychainValue(account: authHeaderAccount) ?? "" }
     set {
       let value: String = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-      if value.isEmpty { KeychainStore.delete(account: Self.authHeaderKeychainAccount) }
-      else { KeychainStore.set(value, account: Self.authHeaderKeychainAccount) }
-      workRevision = UUID()
+      guard value != authorizationHeader else { return }
+      if value.isEmpty { KeychainStore.delete(account: authHeaderAccount) }
+      else { KeychainStore.set(value, account: authHeaderAccount) }
+      cancelAllTranslations()
+      status = isEnabled ? .ready : .disabled
     }
   }
 
@@ -485,7 +556,6 @@ final class NovelTranslationStore: ObservableObject {
     let previousOrigin: String? = Self.origin(configuration.endpoint)
     let nextOrigin: String? = Self.origin(value.endpoint)
     if previousOrigin != nextOrigin {
-      clearAPIKey()
       clearAuthorizationHeader()
     }
     var normalized: NovelTranslationConfiguration = value
@@ -527,203 +597,327 @@ final class NovelTranslationStore: ObservableObject {
   }
 
   func translateAndCache(book: NovelBook, chapter: Int, original: String, isPrefetch: Bool = false) async -> String {
-    guard !original.isEmpty else { return original }
-    let revision = configurationRevision
-    if readerEnabled, let value = await loadStoredText(book: book, chapter: chapter, original: original, revision: revision) {
-      guard revision == configurationRevision, !Task.isCancelled else { return original }
+    guard !original.isEmpty, readerEnabled, !Task.isCancelled else { return original }
+    let revision: String = configurationRevision
+    if let value: String = await loadStoredText(book: book, chapter: chapter, original: original, revision: revision) {
+      guard revision == configurationRevision, readerEnabled, !Task.isCancelled else { return original }
       publishCacheEvent(book: book, chapter: chapter)
       return value
     }
-    guard isEnabled, readerEnabled, !Task.isCancelled else { return original }
-    let cache = cacheKey(book: book, chapter: chapter, original: original)
-    let bookKey = NovelStore.canonicalKey(for: book)
-    if let current = inFlight[cache] {
-      if current.4 && !isPrefetch {
-        current.1.cancel()
-        inFlight[cache] = nil
-      } else {
-        let value = await current.1.value
-        return revision == configurationRevision && readerEnabled && !Task.isCancelled ? value : original
+    guard revision == configurationRevision, isEnabled, readerEnabled, !Task.isCancelled else { return original }
+    let cache: String = cacheKey(book: book, chapter: chapter, original: original)
+    let bookKey: String = NovelStore.canonicalKey(for: book)
+    if let current: TranslationWork = inFlight[cache] {
+      if !isPrefetch { showForeground(cache: cache, progress: current.progress) }
+      let value: String = await current.task.value
+      return revision == configurationRevision && readerEnabled && !Task.isCancelled ? value : original
+    }
+    let key: String = apiKey
+    let auth: String = authorizationHeader
+    let config: NovelTranslationConfiguration = configuration
+    let ticket: UUID = UUID()
+    let translator: ChapterTranslator = chapterTranslator
+    if !isPrefetch { showForeground(cache: cache, progress: 0) }
+    let progress: NovelTranslationProgress = { [weak self] (completed: Int, total: Int) -> Void in
+      Task { @MainActor [weak self] in
+        self?.recordProgress(completed: completed, total: total, revision: revision, ticket: ticket, cache: cache)
       }
     }
-    let key = apiKey
-    let auth = authorizationHeader
-    let config = configuration
-    let ticket = UUID()
-    status = isPrefetch ? status : .translating
-    lastError = nil
-    let task = Task.detached(priority: isPrefetch ? .utility : .userInitiated) { [weak self] in
+    let task: Task<String, Never> = Task.detached(priority: isPrefetch ? .utility : .userInitiated) { [weak self] () -> String in
+      var result: String = original
       do {
         try Task.checkCancellation()
-        let translated = try await NovelTranslationClient(config: config, key: key, authorizationHeader: auth).chapter(original, title: book.chapters.indices.contains(chapter) ? book.chapters[chapter].title : "")
+        let translated: String = try await translator(config, key, auth, original, book.chapters.indices.contains(chapter) ? book.chapters[chapter].title : "", progress)
         try Task.checkCancellation()
-        await self?.storeTranslation(translated, book: book, chapter: chapter, original: original, cache: cache, revision: revision, key: key, ticket: ticket)
-        return translated
+        await self?.storeTranslation(translated, book: book, chapter: chapter, original: original, cache: cache, revision: revision, key: key, auth: auth, ticket: ticket)
+        result = translated
       } catch is CancellationError {
-        return original
       } catch {
         await self?.recordTranslationFailure(error, revision: revision, ticket: ticket, cache: cache)
-        return original
       }
+      await self?.finishTranslation(cache: cache, ticket: ticket)
+      return result
     }
-    inFlight[cache] = (ticket, task, bookKey, chapter, isPrefetch)
-    let translated = await task.value
-    if inFlight[cache]?.0 == ticket { inFlight[cache] = nil }
+    inFlight[cache] = TranslationWork(ticket: ticket, task: task, bookKey: bookKey, chapter: chapter, progress: 0)
+    let translated: String = await task.value
     return revision == configurationRevision && readerEnabled && !Task.isCancelled ? translated : original
   }
 
-  private func storeTranslation(_ translated: String, book: NovelBook, chapter: Int, original: String, cache: String, revision: String, key: String, ticket: UUID) async {
-    guard revision == configurationRevision, key == apiKey, readerEnabled, inFlight[cache]?.0 == ticket else { return }
+  private func showForeground(cache: String, progress: Double) {
+    foregroundCache = cache
+    visibleUnit = nil
+    currentProgress = progress
+    status = .translating
+    lastError = nil
+  }
+
+  private func recordProgress(completed: Int, total: Int, revision: String, ticket: UUID, cache: String) {
+    guard configurationRevision == revision, readerEnabled, total > 0, var work: TranslationWork = inFlight[cache], work.ticket == ticket else { return }
+    let fraction: Double = min(1, max(0, Double(completed) / Double(total)))
+    work.progress = max(work.progress, fraction)
+    inFlight[cache] = work
+    if foregroundCache == cache { currentProgress = work.progress }
+  }
+
+  private func finishTranslation(cache: String, ticket: UUID) {
+    guard inFlight[cache]?.ticket == ticket else { return }
+    inFlight[cache] = nil
+    if foregroundCache == cache {
+      foregroundCache = nil
+      currentProgress = nil
+      if case .translating = status { status = isEnabled ? .ready : .disabled }
+    }
+  }
+
+  private func storeTranslation(_ translated: String, book: NovelBook, chapter: Int, original: String, cache: String, revision: String, key: String, auth: String, ticket: UUID) {
+    guard revision == configurationRevision, key == apiKey, auth == authorizationHeader, readerEnabled, inFlight[cache]?.ticket == ticket else { return }
     guard !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, translated != original else {
       recordTranslationFailure(NovelTranslationError.invalidParagraphs, revision: revision, ticket: ticket, cache: cache)
       return
     }
     inMemoryCache.setObject(translated as NSString, forKey: cache as NSString)
     publishCacheEvent(book: book, chapter: chapter)
-    let url = cacheDirectory.appendingPathComponent(cache)
-    await Task.detached(priority: .utility) { Self.writeCacheFile(translated, to: url) }.value
+    let url: URL = cacheDirectory.appendingPathComponent(cache)
+    Task.detached(priority: .utility) { Self.writeCacheFile(translated, to: url) }
   }
 
   private func publishCacheEvent(book: NovelBook, chapter: Int) {
     cacheRevision += 1
     lastCacheEvent = NovelTranslationCacheEvent(bookKey: NovelStore.canonicalKey(for: book), chapter: chapter, revision: cacheRevision)
-    if activePrefetchCount == 0 { status = .ready }
   }
 
   private func recordTranslationFailure(_ error: Error, revision: String, ticket: UUID, cache: String) {
-    guard configurationRevision == revision, inFlight[cache]?.0 == ticket else { return }
-    lastError = error.localizedDescription
-    status = .error(error.localizedDescription)
+    guard configurationRevision == revision, inFlight[cache]?.ticket == ticket else { return }
+    if foregroundCache == cache {
+      lastError = error.localizedDescription
+      status = .error(error.localizedDescription)
+    }
   }
 
   private func cancelAllTranslations() {
     cancelAllPrefetch()
-    let entries = Array(inFlight.values)
+    let entries: [TranslationWork] = Array(inFlight.values)
     inFlight.removeAll()
-    for entry in entries { entry.1.cancel() }
+    for entry: TranslationWork in entries { entry.task.cancel() }
+    foregroundCache = nil
+    visibleUnit = nil
+    currentProgress = nil
     workRevision = UUID()
   }
 
   func translateRows(_ lines: [String]) async throws -> [String] {
     guard isEnabled else { throw NovelTranslationError.notConfigured }
-    let output: [String] = try await NovelTranslationClient(config: configuration, key: apiKey, authorizationHeader: authorizationHeader).translateRows(lines)
-    guard output.count == lines.count else { throw NovelTranslationError.invalidParagraphs }
-    return output
+    guard !lines.isEmpty else { return [] }
+    let revision: String = configurationRevision
+    let ticket: UUID = beginVisibleUnit()
+    defer { finishVisibleUnit(ticket: ticket) }
+    let progress: NovelTranslationProgress = { [weak self] (completed: Int, total: Int) -> Void in
+      Task { @MainActor [weak self] in
+        guard let self, self.configurationRevision == revision, self.visibleUnit == ticket, total > 0 else { return }
+        self.currentProgress = max(self.currentProgress ?? 0, min(1, max(0, Double(completed) / Double(total))))
+      }
+    }
+    do {
+      let output: [String] = try await NovelTranslationClient(config: configuration, key: apiKey, authorizationHeader: authorizationHeader).translateRows(lines, progress: progress)
+      try Task.checkCancellation()
+      guard configurationRevision == revision else { throw CancellationError() }
+      guard output.count == lines.count else { throw NovelTranslationError.invalidParagraphs }
+      return output
+    } catch {
+      recordVisibleFailure(error, ticket: ticket, revision: revision)
+      throw error
+    }
   }
 
   func translateSnippet(_ text: String) async throws -> String {
     guard isEnabled else { throw NovelTranslationError.notConfigured }
     let original: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !original.isEmpty else { return "" }
-    status = .translating
-    lastError = nil
+    let revision: String = configurationRevision
+    let ticket: UUID = beginVisibleUnit()
+    defer { finishVisibleUnit(ticket: ticket) }
     do {
       let output: String = try await NovelTranslationClient(config: configuration, key: apiKey, authorizationHeader: authorizationHeader).snippet(original)
-      guard configurationFingerprint == Self.fingerprint(configuration) else { throw CancellationError() }
-      status = .ready
+      try Task.checkCancellation()
+      guard configurationRevision == revision else { throw CancellationError() }
+      currentProgress = visibleUnit == ticket ? 1 : currentProgress
       return output
     } catch {
-      if error is CancellationError { status = isEnabled ? .ready : .disabled }
-      else {
-        lastError = error.localizedDescription
-        status = .error(error.localizedDescription)
-      }
+      recordVisibleFailure(error, ticket: ticket, revision: revision)
       throw error
     }
   }
 
+  private func beginVisibleUnit() -> UUID {
+    let ticket: UUID = UUID()
+    visibleUnit = ticket
+    foregroundCache = nil
+    currentProgress = 0
+    status = .translating
+    lastError = nil
+    return ticket
+  }
+
+  private func finishVisibleUnit(ticket: UUID) {
+    guard visibleUnit == ticket else { return }
+    visibleUnit = nil
+    currentProgress = nil
+    if case .translating = status { status = isEnabled ? .ready : .disabled }
+  }
+
+  private func recordVisibleFailure(_ error: Error, ticket: UUID, revision: String) {
+    guard visibleUnit == ticket, configurationRevision == revision, !(error is CancellationError) else { return }
+    lastError = error.localizedDescription
+    status = .error(error.localizedDescription)
+  }
+
   func prefetch(book: NovelBook, around chapter: Int) {
-    guard readerEnabled, isEnabled, configuration.prefetchCount > 0 else {
+    guard readerEnabled, isEnabled, book.chapters.indices.contains(chapter) else {
       cancelPrefetch(book: book)
       return
     }
-    let indices: [Int] = NovelTranslationText.upcoming(after: chapter, total: book.chapters.count, count: configuration.prefetchCount)
     let bookKey: String = NovelStore.canonicalKey(for: book)
-    runningPrefetch[bookKey]?.1.cancel()
-    cancelInFlightPrefetch(bookKey: bookKey, indices: indices)
-    guard !indices.isEmpty else { runningPrefetch[bookKey] = nil; activePrefetchCount = 0; return }
-    let token: UUID = UUID()
-    let task: Task<Void, Never> = Task { [weak self] in
-      guard let self else { return }
-      await self.runPrefetch(book: book, indices: indices, bookKey: bookKey, token: token)
+    if let previous: NovelBook = readerBook, NovelStore.canonicalKey(for: previous) != bookKey {
+      cancelPrefetch(book: previous)
     }
-    runningPrefetch[bookKey] = (token, task)
-    activePrefetchCount = indices.count
+    let changed: Bool = readerBook == nil || readerChapter != chapter
+    readerBook = book
+    readerChapter = chapter
+    retainReaderJobs(bookKey: bookKey, chapter: chapter)
+    if changed {
+      foregroundCache = nil
+      visibleUnit = nil
+      currentProgress = nil
+      if let current: (key: String, value: TranslationWork) = inFlight.first(where: { (entry: Dictionary<String, TranslationWork>.Element) -> Bool in entry.value.bookKey == bookKey && entry.value.chapter == chapter }) {
+        showForeground(cache: current.key, progress: current.value.progress)
+      } else {
+        currentProgress = 0
+        status = .translating
+      }
+    }
+    refillReaderJobs()
+  }
+
+  private func replanPrefetch() {
+    guard readerEnabled, isEnabled, let book: NovelBook = readerBook, let chapter: Int = readerChapter else {
+      cancelAllPrefetch()
+      return
+    }
+    retainReaderJobs(bookKey: NovelStore.canonicalKey(for: book), chapter: chapter)
+    refillReaderJobs()
+  }
+
+  private func retainReaderJobs(bookKey: String, chapter: Int) {
+    let indices: [Int] = NovelTranslationText.upcoming(after: chapter, total: readerBook?.chapters.count ?? 0, count: configuration.prefetchCount)
+    let retained: Set<Int> = Set([chapter] + indices)
+    for index in Array(readerJobs.keys) where !retained.contains(index) { cancelReaderJob(bookKey: bookKey, chapter: index) }
+    readerCompleted.formIntersection(retained)
+  }
+
+  private func refillReaderJobs() {
+    guard readerEnabled, isEnabled, let book: NovelBook = readerBook, let chapter: Int = readerChapter else { return }
+    let bookKey: String = NovelStore.canonicalKey(for: book)
+    let indices: [Int] = NovelTranslationText.upcoming(after: chapter, total: book.chapters.count, count: configuration.prefetchCount)
+    let background: [Int] = readerJobs.keys.filter { (index: Int) -> Bool in index != chapter }.sorted()
+    for index in background.dropFirst(2) { cancelReaderJob(bookKey: bookKey, chapter: index) }
+    if readerJobs[chapter] == nil, !readerCompleted.contains(chapter) { startReaderJob(book: book, chapter: chapter, isPrefetch: false) }
+    for index in indices {
+      if readerJobs.keys.filter({ (value: Int) -> Bool in value != chapter }).count >= 2 { break }
+      if readerJobs[index] == nil, !readerCompleted.contains(index) { startReaderJob(book: book, chapter: index, isPrefetch: true) }
+    }
+    activePrefetchCount = indices.filter { (index: Int) -> Bool in !readerCompleted.contains(index) }.count
+    if currentProgress == nil {
+      if case .error = status { return }
+      status = activePrefetchCount > 0 ? .prefetching(completed: indices.count - activePrefetchCount, total: indices.count) : .ready
+    }
+  }
+
+  private func startReaderJob(book: NovelBook, chapter: Int, isPrefetch: Bool) {
+    let ticket: UUID = UUID()
+    let revision: String = configurationRevision
+    if !isPrefetch {
+      currentProgress = 0
+      status = .translating
+      lastError = nil
+    }
+    let task: Task<Void, Never> = Task(priority: isPrefetch ? .utility : .userInitiated) { [weak self] in
+      guard let self else { return }
+      do {
+        let original: String = try await self.chapterLoader(book, chapter)
+        try Task.checkCancellation()
+        guard self.configurationRevision == revision, self.readerJobs[chapter]?.ticket == ticket else { return }
+        let foreground: Bool = self.readerChapter == chapter
+        _ = await self.translateAndCache(book: book, chapter: chapter, original: original, isPrefetch: !foreground)
+      } catch {
+        if !(error is CancellationError), self.readerChapter == chapter, self.readerJobs[chapter]?.ticket == ticket {
+          self.lastError = error.localizedDescription
+          self.status = .error(error.localizedDescription)
+        }
+      }
+      guard self.configurationRevision == revision, self.readerJobs[chapter]?.ticket == ticket else { return }
+      self.readerJobs[chapter] = nil
+      self.readerCompleted.insert(chapter)
+      if self.readerChapter == chapter, self.foregroundCache == nil, self.visibleUnit == nil {
+        self.currentProgress = nil
+        if case .translating = self.status { self.status = .ready }
+      }
+      self.refillReaderJobs()
+    }
+    readerJobs[chapter] = ReaderWork(ticket: ticket, task: task)
+  }
+
+  private func cancelReaderJob(bookKey: String, chapter: Int) {
+    readerJobs[chapter]?.task.cancel()
+    readerJobs[chapter] = nil
+    let entries: [(key: String, value: TranslationWork)] = inFlight.filter { (entry: Dictionary<String, TranslationWork>.Element) -> Bool in entry.value.bookKey == bookKey && entry.value.chapter == chapter }.map { (entry: Dictionary<String, TranslationWork>.Element) in (entry.key, entry.value) }
+    for entry in entries {
+      entry.value.task.cancel()
+      inFlight[entry.key] = nil
+      if foregroundCache == entry.key { foregroundCache = nil; currentProgress = nil }
+    }
   }
 
   func cancelPrefetch(book: NovelBook) {
-    let key: String = NovelStore.canonicalKey(for: book)
-    runningPrefetch[key]?.1.cancel()
-    runningPrefetch[key] = nil
-    cancelInFlightPrefetch(bookKey: key)
-    activePrefetchCount = 0
-  }
-
-  private func cancelInFlightPrefetch(bookKey: String, indices: [Int]? = nil) {
-    let entries: [(String, (UUID, Task<String, Never>, String, Int, Bool))] = inFlight.filter { _, job in
-      job.2 == bookKey && job.4 && (indices == nil || !indices!.contains(job.3))
-    }.map { ($0.key, $0.value) }
-    for (key, entry) in entries {
-      entry.1.cancel()
-      inFlight[key] = nil
+    let bookKey: String = NovelStore.canonicalKey(for: book)
+    if let active: NovelBook = readerBook, NovelStore.canonicalKey(for: active) == bookKey {
+      cancelAllPrefetch()
+    }
+    let entries: [(key: String, value: TranslationWork)] = inFlight.filter { (entry: Dictionary<String, TranslationWork>.Element) -> Bool in entry.value.bookKey == bookKey }.map { (entry: Dictionary<String, TranslationWork>.Element) in (entry.key, entry.value) }
+    for entry in entries {
+      entry.value.task.cancel()
+      inFlight[entry.key] = nil
+      if foregroundCache == entry.key { foregroundCache = nil; currentProgress = nil }
     }
   }
 
   private func cancelAllPrefetch() {
-    for entry in runningPrefetch.values { entry.1.cancel() }
-    runningPrefetch.removeAll()
-    let bookKeys: Set<String> = Set(inFlight.values.filter { $0.4 }.map { $0.2 })
-    for bookKey in bookKeys { cancelInFlightPrefetch(bookKey: bookKey) }
+    for entry in readerJobs.values { entry.task.cancel() }
+    readerJobs.removeAll()
+    readerCompleted.removeAll()
+    readerBook = nil
+    readerChapter = nil
     activePrefetchCount = 0
-  }
-
-  private func runPrefetch(book: NovelBook, indices: [Int], bookKey: String, token: UUID) async {
-    var failed: Bool = false
-    var completed: Int = 0
-    for chapter in indices {
-      guard !Task.isCancelled, runningPrefetch[bookKey]?.0 == token else { return }
-      if book.isWeb, !NovelStore.shared.isCached(book, chapter) {
-        do { try await NovelWebLoader.shared.load(book, chapter, speculativeOnly: true) }
-        catch {
-          if Task.isCancelled { break }
-          failed = true
-          completed += 1
-          status = .prefetching(completed: completed, total: indices.count)
-          continue
-        }
-      }
-      let original: String = NovelStore.shared.chapterText(book, chapter)
-      if !original.isEmpty, cachedText(book: book, chapter: chapter, original: original) == nil {
-        _ = await translateAndCache(book: book, chapter: chapter, original: original, isPrefetch: true)
-        if case .error = status { failed = true }
-      }
-      completed += 1
-      if !failed { status = .prefetching(completed: completed, total: indices.count) }
-    }
-    guard runningPrefetch[bookKey]?.0 == token else { return }
-    runningPrefetch[bookKey] = nil
-    activePrefetchCount = 0
-    if !failed { status = isEnabled ? .ready : .disabled }
+    if visibleUnit == nil { foregroundCache = nil; currentProgress = nil }
+    if case .translating = status { status = isEnabled ? .ready : .disabled }
   }
 
   func invalidate(book: NovelBook) {
     let keyPrefix: String = cachePrefix(book: book)
-    runningPrefetch[NovelStore.canonicalKey(for: book)]?.1.cancel()
-    runningPrefetch[NovelStore.canonicalKey(for: book)] = nil
+    cancelPrefetch(book: book)
     inMemoryCache.removeAllObjects()
     guard let files = try? fileManager.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return }
     for file in files where file.lastPathComponent.hasPrefix(keyPrefix) { try? fileManager.removeItem(at: file) }
   }
 
   func invalidateAll() {
-    cancelAllPrefetch()
+    cancelAllTranslations()
     inMemoryCache.removeAllObjects()
     try? fileManager.removeItem(at: cacheDirectory)
     try? fileManager.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
   }
 
   private var cacheDirectory: URL {
-    NovelStore.root.appendingPathComponent(Self.cacheDirectoryName, isDirectory: true)
+    NovelStore.root.appendingPathComponent(Self.cacheDirectoryName + (keychainScope.hasPrefix(".ui-test.") ? "-" + keychainScope.replacingOccurrences(of: ".ui-test.", with: "") : ""), isDirectory: true)
   }
 
   private func cachePrefix(book: NovelBook) -> String { Self.sha256(NovelStore.canonicalKey(for: book)) + "-" }
@@ -778,7 +972,7 @@ enum NovelTranslationError: LocalizedError {
 
   var errorDescription: String? {
     switch self {
-    case .invalidEndpoint: return "服务地址无效。请使用 HTTPS 兼容接口。"
+    case .invalidEndpoint: return "服务地址无效。请使用 HTTP 或 HTTPS 兼容接口。"
     case .invalidResponse: return "接口返回为空或未完成，尚未替换原文。"
     case .invalidParagraphs: return "接口未逐段完整返回译文，已保留原文并避免错位。"
     case .notConfigured: return "请先在翻译设置中配置服务地址、模型和 API Key。"

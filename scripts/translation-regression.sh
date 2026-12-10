@@ -1,0 +1,75 @@
+set -euo pipefail
+VALIDATION_DIR="${RUNNER_TEMP:?}/translation-validation"
+READABLE_DIR="${RUNNER_TEMP:?}/translation-readable"
+RESULT="$VALIDATION_DIR/tests.xcresult"
+SUMMARY="$READABLE_DIR/test-results-summary.json"
+ATTACHMENTS="$READABLE_DIR/attachments"
+mkdir -p "$VALIDATION_DIR" "$READABLE_DIR" "$ATTACHMENTS"
+exec > >(tee "$VALIDATION_DIR/tests.log") 2>&1
+finish_validation() {
+  local status=$?
+  trap - EXIT
+  set +e
+  printf '%s\n' "$status" > "$READABLE_DIR/exit-code.txt"
+  if [ -d "$RESULT" ]; then
+    xcrun xcresulttool get test-results summary --help > "$READABLE_DIR/xcresulttool-help.txt" 2>&1
+    xcrun xcresulttool get test-results tests --help >> "$READABLE_DIR/xcresulttool-help.txt" 2>&1
+    xcrun xcresulttool export attachments --help >> "$READABLE_DIR/xcresulttool-help.txt" 2>&1
+    xcrun xcresulttool get test-results summary --path "$RESULT" > "$SUMMARY" 2> "$READABLE_DIR/export.log"
+    printf 'summary export exit: %s\n' "$?" >> "$READABLE_DIR/export.log"
+    xcrun xcresulttool get test-results tests --path "$RESULT" > "$READABLE_DIR/test-results-tests.json" 2>> "$READABLE_DIR/export.log"
+    printf 'tests export exit: %s\n' "$?" >> "$READABLE_DIR/export.log"
+    xcrun xcresulttool export attachments --path "$RESULT" --output-path "$ATTACHMENTS" >> "$READABLE_DIR/export.log" 2>&1
+    printf 'attachments export exit: %s\n' "$?" >> "$READABLE_DIR/export.log"
+  else
+    printf 'No xcresult was created; inspect tests.log for setup or build failure.\n' > "$READABLE_DIR/export.log"
+  fi
+  exit "$status"
+}
+trap finish_validation EXIT
+xcodegen generate
+SDK_VERSION=$(xcrun --sdk iphonesimulator --show-sdk-version)
+SIM_INFO=$(xcrun simctl list devices available -j | python3 -c 'import json,re,sys; sdk=tuple(map(int,sys.argv[1].split("."))); data=json.load(sys.stdin); choices=[]
+for runtime,devices in data.get("devices",{}).items():
+ match=re.search(r"iOS-(\d+)-(\d+)",runtime)
+ if not match: continue
+ version=tuple(map(int,match.groups()))
+ if version>sdk: continue
+ for device in devices:
+  if device.get("isAvailable",True) and device.get("name","").startswith("iPhone"): choices.append((version,device.get("name",""),device.get("udid",""),device.get("state","")))
+if not choices: raise SystemExit("No available iPhone simulator at or below iOS SDK "+sys.argv[1])
+version,name,udid,state=max(choices,key=lambda item:(item[0],item[1],item[2])); print(udid+"\t"+state)' "$SDK_VERSION")
+SIM=${SIM_INFO%%$'\t'*}
+STATE=${SIM_INFO#*$'\t'}
+printf 'Testing SDK %s on simulator %s (%s)\n' "$SDK_VERSION" "$SIM" "$STATE"
+if [ "$STATE" != "Booted" ]; then xcrun simctl boot "$SIM" || true; fi
+python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=300)' "$SIM"
+TEST_SELECTION=(
+  -only-testing:STVTests/NovelTranslationClientTests
+  -only-testing:STVTests/NovelTranslationModelTests
+  -only-testing:STVTests/NovelTranslationRuntimeTests
+  -only-testing:STVTests/NovelTranslationPagerTests
+  -only-testing:STVTests/NovelMetadataTranslationTests
+  -only-testing:STVTests/MangaTranslationTests
+  -only-testing:STVTests/MangaTranslationGeometryTests
+  -only-testing:STVUITests/MangaTranslationUITests
+)
+if [ -f STVTests/NovelMetadataPipelineTests.swift ]; then
+  TEST_SELECTION+=(-only-testing:STVTests/NovelMetadataPipelineTests)
+fi
+xcodebuild \
+  -project STV.xcodeproj \
+  -scheme STV \
+  -configuration Debug \
+  -destination "platform=iOS Simulator,id=$SIM" \
+  -derivedDataPath DerivedDataRelease \
+  -resultBundlePath "$RUNNER_TEMP/translation-validation/tests.xcresult" \
+  CODE_SIGNING_ALLOWED=NO \
+  ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES=YES \
+  ENABLE_DEBUG_DYLIB=NO \
+  DEAD_CODE_STRIPPING=YES \
+  -parallel-testing-enabled NO \
+  -test-timeouts-enabled YES \
+  -maximum-test-execution-time-allowance 180 \
+  "${TEST_SELECTION[@]}" \
+  test

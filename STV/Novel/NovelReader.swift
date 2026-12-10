@@ -109,8 +109,67 @@ extension Color {
 
 /// Commands from SwiftUI into the UIKit pager (taps / swipes are handled inside the pager itself).
 @MainActor final class NovelPagerHandle {
-    weak var controller: NovelPagerController?
-    var version = 0
+  weak var controller: NovelPagerController?
+  weak var scrollView: UIScrollView?
+  var version: Int = 0
+  private var scrollIdleTask: Task<Void, Never>?
+  private var scrollIdleActions: [() -> Void] = []
+
+  func whenScrollIdle(_ action: @escaping () -> Void) {
+    scrollIdleActions.append(action)
+    guard scrollIdleTask == nil else { return }
+    scrollIdleTask = Task { [weak self] in
+      guard let self else { return }
+      while let scroll: UIScrollView = self.scrollView, scroll.isTracking || scroll.isDragging || scroll.isDecelerating {
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        if Task.isCancelled { return }
+      }
+      let offset: CGPoint? = self.scrollView?.contentOffset
+      let actions: [() -> Void] = self.scrollIdleActions
+      self.scrollIdleActions.removeAll()
+      self.scrollIdleTask = nil
+      actions.forEach { (action: () -> Void) in action() }
+      if let offset {
+        DispatchQueue.main.async { [weak self] in
+          guard let scroll: UIScrollView = self?.scrollView, !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
+          let y: CGFloat = min(max(-scroll.adjustedContentInset.top, offset.y), max(-scroll.adjustedContentInset.top, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom))
+          scroll.setContentOffset(CGPoint(x: offset.x, y: y), animated: false)
+        }
+      }
+    }
+  }
+
+  func cancelIdleActions() {
+    scrollIdleTask?.cancel()
+    scrollIdleTask = nil
+    scrollIdleActions.removeAll()
+  }
+}
+
+private struct NovelScrollIdleBridge: UIViewRepresentable {
+  let handle: NovelPagerHandle
+
+  final class Anchor: UIView {
+    weak var handle: NovelPagerHandle?
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      var ancestor: UIView? = superview
+      while let view: UIView = ancestor {
+        if let scroll: UIScrollView = view as? UIScrollView { handle?.scrollView = scroll; return }
+        ancestor = view.superview
+      }
+    }
+  }
+
+  func makeUIView(context: Context) -> Anchor {
+    let view: Anchor = Anchor()
+    view.isUserInteractionEnabled = false
+    view.handle = handle
+    return view
+  }
+
+  func updateUIView(_ view: Anchor, context: Context) { view.handle = handle }
 }
 
 /// Paged reading (仿真 / 滑动 / 覆盖 / 无动画).
@@ -435,22 +494,30 @@ struct NovelReaderView: View {
                     version += 1
                 }
                 if isScrollMode {
-                    paginator.invalidate(chapter: chapter)
-                    let original = store.chapterText(book, chapter)
-                    activeTranslationText = translationStore.cachedText(book: book, chapter: chapter, original: original)
-                    version += 1
+                  handle.whenScrollIdle(refresh)
+                } else if let controller: NovelPagerController = handle.controller {
+                  controller.whenPageIdle(refresh)
                 } else {
-                    handle.controller?.whenPageIdle(refresh)
+                  refresh()
                 }
             } else {
-                paginator.invalidate(chapter: event.chapter)
-                if abs(event.chapter - ref.chapter) <= 1 {
-                    handle.controller?.whenPageIdle { handle.controller?.reloadNeighbours() }
+                let refresh: () -> Void = {
+                  guard event.bookKey == NovelStore.canonicalKey(for: book), translationStore.readerEnabled else { return }
+                  paginator.invalidate(chapter: event.chapter)
+                  if isScrollMode {
+                    if scrollWindow.contains(event.chapter) { version += 1 }
+                  } else if abs(event.chapter - ref.chapter) <= 1 {
+                    handle.controller?.reloadNeighbours()
+                  }
                 }
+                if isScrollMode { handle.whenScrollIdle(refresh) }
+                else if let controller: NovelPagerController = handle.controller { controller.whenPageIdle(refresh) }
+                else { refresh() }
             }
         }
         .onDisappear {
             MusicPlayerEngine.shared.leaveImmersive("novelReader")
+            handle.cancelIdleActions()
             relayoutTask?.cancel()
             loader.cancelPrefetch(book)
             translationStore.cancelPrefetch(book: book)
@@ -464,17 +531,8 @@ struct NovelReaderView: View {
             withAnimation(.easeOut(duration: 0.6)) { hint = false }
         }
         .task(id: "\(book.id)-\(ref.chapter)-\(translationStore.configurationRevision)-\(translationStore.readerEnabled)") {
-            let requestedBook = book
-            let requestedChapter = ref.chapter
-            let requestID = "\(requestedBook.id)-\(requestedChapter)-\(translationStore.configurationRevision)-\(translationStore.readerEnabled)"
-            guard translationStore.readerEnabled, translationStore.isEnabled, requestedBook.chapters.indices.contains(requestedChapter) else { return }
-            if requestedBook.isWeb, !store.isCached(requestedBook, requestedChapter) {
-                try? await loader.load(requestedBook, requestedChapter)
-            }
-            guard !Task.isCancelled, requestID == "\(book.id)-\(ref.chapter)-\(translationStore.configurationRevision)-\(translationStore.readerEnabled)" else { return }
-            let original = store.chapterText(requestedBook, requestedChapter)
-            guard !original.isEmpty, translationStore.isEnabled else { return }
-            _ = await translationStore.translateAndCache(book: requestedBook, chapter: requestedChapter, original: original)
+          guard translationStore.readerEnabled, translationStore.isEnabled, book.chapters.indices.contains(ref.chapter) else { return }
+          translationStore.prefetch(book: book, around: ref.chapter)
         }
         .task(id: autoTurn) {
             while autoTurn, !Task.isCancelled {
@@ -635,6 +693,7 @@ struct NovelReaderView: View {
                     }
                 }
                 .padding(.horizontal, hMargin).padding(.top, 36).padding(.bottom, 80)
+                .background(NovelScrollIdleBridge(handle: handle))
             }
             .id(scrollEpoch)
             .coordinateSpace(name: "novel.scroll")

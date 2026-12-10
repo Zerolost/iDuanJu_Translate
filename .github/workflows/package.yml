@@ -1,6 +1,5 @@
 name: package
 
-# Packaging only builds and uploads artifacts. Regression tests live in the separate validation workflows.
 on:
   workflow_dispatch:
 
@@ -10,6 +9,7 @@ permissions:
 jobs:
   ios:
     name: unsigned iOS package
+    needs: translation-validation
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -52,6 +52,49 @@ jobs:
           path: |
             ${{ runner.temp }}/dist/*.ipa
           if-no-files-found: error
+
+  translation-validation:
+    name: native translation regression
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            DerivedDataRelease/SourcePackages
+          key: ${{ runner.os }}-swift-packages-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
+          restore-keys: ${{ runner.os }}-swift-packages-
+      - name: Run translation and reader regressions
+        run: bash scripts/translation-regression.sh
+      - name: Upload native validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: translation-native-validation
+          path: ${{ runner.temp }}/translation-validation/
+          if-no-files-found: ignore
+      - name: Upload readable native test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: translation-native-readable
+          path: |
+            ${{ runner.temp }}/translation-readable/*.json
+            ${{ runner.temp }}/translation-readable/*.txt
+            ${{ runner.temp }}/translation-readable/*.log
+            ${{ runner.temp }}/translation-readable/attachments/**/*.json
+            ${{ runner.temp }}/translation-readable/attachments/**/*.png
+            ${{ runner.temp }}/translation-readable/attachments/**/*.jpg
+            ${{ runner.temp }}/translation-readable/attachments/**/*.jpeg
+            ${{ runner.temp }}/translation-readable/attachments/**/*.heic
+          if-no-files-found: ignore
 
   apk:
     name: Android APK

@@ -29,11 +29,12 @@ final class NovelTranslationModelTests: XCTestCase {
       supportsAudioOutput: true
     )
     let catalogProfile: NovelTranslationModelProfile = entry.makeProfile(providerName: "Upstream provider")
-    XCTAssertEqual(catalogProfile.contextWindow, 0)
-    XCTAssertEqual(catalogProfile.maxOutputTokens, 0)
+    XCTAssertEqual(catalogProfile.contextWindow, 96000)
+    XCTAssertEqual(catalogProfile.maxOutputTokens, 7000)
     XCTAssertEqual(catalogProfile.effectiveContextWindow, 96000)
     XCTAssertEqual(catalogProfile.defaultContextWindow, 96000)
     XCTAssertEqual(catalogProfile.defaultMaxOutputTokens, 7000)
+    XCTAssertFalse(catalogProfile.hasModifiedUpstreamDefaults)
 
     let customized: NovelTranslationModelProfile = NovelTranslationModelProfile(
       identifier: catalogProfile.identifier,
@@ -53,8 +54,9 @@ final class NovelTranslationModelTests: XCTestCase {
     let defaultsProfile: NovelTranslationModelProfile = persistedProfile.restoredDefaults()
     XCTAssertEqual(defaultsProfile.displayName, "Upstream name")
     XCTAssertEqual(defaultsProfile.providerName, "Upstream provider")
-    XCTAssertEqual(defaultsProfile.contextWindow, 0)
-    XCTAssertEqual(defaultsProfile.maxOutputTokens, 0)
+    XCTAssertEqual(defaultsProfile.contextWindow, 96000)
+    XCTAssertEqual(defaultsProfile.maxOutputTokens, 7000)
+    XCTAssertFalse(defaultsProfile.hasModifiedUpstreamDefaults)
     XCTAssertEqual(defaultsProfile.supportsReasoning, true)
     XCTAssertFalse(defaultsProfile.isHidden)
     XCTAssertTrue(defaultsProfile.supportsImageInput)
@@ -65,22 +67,26 @@ final class NovelTranslationModelTests: XCTestCase {
     XCTAssertTrue(defaultsProfile.supportsAudioOutput)
   }
 
-  func testManualProfileRestoresInferredDefaults() {
+  func testManualProfileWithoutSnapshotKeepsCustomValuesAndHasNoResetFlag() {
     let profile: NovelTranslationModelProfile = NovelTranslationModelProfile(modelID: "o3-manual", displayName: "Custom", providerName: "Local", contextWindow: 4000, maxOutputTokens: 900, supportsReasoning: false, isHidden: true, supportsImageInput: true, supportsAudioOutput: true)
+    XCTAssertFalse(profile.hasModifiedUpstreamDefaults)
+    XCTAssertNil(profile.upstreamDefaults)
+    XCTAssertEqual(profile.defaultContextWindow, 0)
+    XCTAssertEqual(profile.defaultMaxOutputTokens, 0)
     let restored: NovelTranslationModelProfile = profile.restoredDefaults()
+    XCTAssertEqual(restored, profile)
     XCTAssertEqual(restored.identifier, profile.identifier)
     XCTAssertEqual(restored.modelID, profile.modelID)
-    XCTAssertEqual(restored.displayName, "o3-manual")
+    XCTAssertEqual(restored.displayName, "Custom")
     XCTAssertEqual(restored.providerName, "Local")
-    XCTAssertEqual(restored.contextWindow, 0)
-    XCTAssertEqual(restored.maxOutputTokens, 0)
-    XCTAssertEqual(restored.defaultContextWindow, 0)
-    XCTAssertEqual(restored.defaultMaxOutputTokens, 0)
-    XCTAssertTrue(restored.supportsReasoning)
-    XCTAssertFalse(restored.isHidden)
-    XCTAssertFalse(restored.supportsImageInput)
-    XCTAssertFalse(restored.supportsAudioOutput)
+    XCTAssertEqual(restored.contextWindow, 4000)
+    XCTAssertEqual(restored.maxOutputTokens, 900)
+    XCTAssertFalse(restored.supportsReasoning)
+    XCTAssertTrue(restored.isHidden)
+    XCTAssertTrue(restored.supportsImageInput)
+    XCTAssertTrue(restored.supportsAudioOutput)
     XCTAssertNil(restored.upstreamDefaults)
+    XCTAssertFalse(restored.hasModifiedUpstreamDefaults)
   }
 
   func testMultipleCustomizedModelsAndActiveSelectionPersist() throws {
@@ -179,10 +185,139 @@ final class NovelTranslationModelTests: XCTestCase {
     XCTAssertEqual(configuration.models.first, custom)
     XCTAssertEqual(configuration.models.map(\.modelID), [custom.modelID, "selected-model"])
     XCTAssertEqual(configuration.model, "selected-model")
-    XCTAssertEqual(configuration.models.last?.contextWindow, 0)
-    XCTAssertEqual(configuration.models.last?.maxOutputTokens, 0)
+    XCTAssertEqual(configuration.models.last?.contextWindow, 48000)
+    XCTAssertEqual(configuration.models.last?.maxOutputTokens, 6000)
+    XCTAssertEqual(configuration.models.last?.effectiveContextWindow, 48000)
     XCTAssertEqual(configuration.models.last?.defaultContextWindow, 48000)
     XCTAssertEqual(configuration.models.last?.defaultMaxOutputTokens, 6000)
     XCTAssertEqual(configuration.models.last?.supportsImageInput, true)
   }
+
+  func testCatalogAliasesAndNestedModalityMetadataMapWithoutInferredCaps() throws {
+    let data: Data = Data(#"""
+    {"data":[
+      {"id":"aliased-model","context_max":128000,"output_max":8192},
+      {"id":"nested-model","limits":{"context_max":64000,"output_max":4096},"top_provider":{"max_completion_tokens":2048},"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}},
+      {"id":"capability-model","capabilities":{"pdf_input":{"supported":true},"audio_input":true,"image_output":false},"modalities":{"input":["audio","text"],"output":["image"]}},
+      {"id":"gemini-shape","inputTokenLimit":32000,"outputTokenLimit":4000},
+      {"id":"unlisted-model"}
+    ]}
+    """#.utf8)
+    let entries: [NovelTranslationModelCatalogEntry] = try NovelTranslationClient.decodeModelCatalog(data)
+    let byID: [String: NovelTranslationModelCatalogEntry] = Dictionary(uniqueKeysWithValues: entries.map { (entry: NovelTranslationModelCatalogEntry) -> (String, NovelTranslationModelCatalogEntry) in (entry.modelID, entry) })
+    XCTAssertEqual(byID["aliased-model"]?.contextWindow, 128000)
+    XCTAssertEqual(byID["aliased-model"]?.maxOutputTokens, 8192)
+    XCTAssertEqual(byID["nested-model"]?.contextWindow, 64000)
+    XCTAssertEqual(byID["nested-model"]?.maxOutputTokens, 4096)
+    XCTAssertEqual(byID["nested-model"]?.supportsImageInput, true)
+    XCTAssertEqual(byID["nested-model"]?.supportsImageOutput, false)
+    XCTAssertEqual(byID["capability-model"]?.supportsPDFInput, true)
+    XCTAssertEqual(byID["capability-model"]?.supportsAudioInput, true)
+    XCTAssertEqual(byID["capability-model"]?.supportsImageOutput, false)
+    XCTAssertEqual(byID["gemini-shape"]?.contextWindow, 32000)
+    XCTAssertEqual(byID["gemini-shape"]?.maxOutputTokens, 4000)
+    XCTAssertEqual(byID["unlisted-model"]?.contextWindow, 0)
+    XCTAssertEqual(byID["unlisted-model"]?.maxOutputTokens, 0)
+    XCTAssertEqual(byID["unlisted-model"]?.supportsImageInput, false)
+    XCTAssertEqual(byID["unlisted-model"]?.supportsPDFInput, false)
+    XCTAssertEqual(byID["unlisted-model"]?.supportsAudioOutput, false)
+    let profile: NovelTranslationModelProfile = byID["unlisted-model"]!.makeProfile(providerName: "Provider")
+    XCTAssertEqual(profile.contextWindow, 0)
+    XCTAssertEqual(profile.maxOutputTokens, 0)
+    XCTAssertEqual(profile.effectiveContextWindow, 0)
+    XCTAssertEqual(profile.effectiveMaxOutputTokens, 0)
+    XCTAssertFalse(profile.hasModifiedUpstreamDefaults)
+  }
+
+  func testUpstreamDefaultModificationFlagTracksLimitsNamesFlagsAndHiddenState() {
+    let entry: NovelTranslationModelCatalogEntry = NovelTranslationModelCatalogEntry(modelID: "flag-model", displayName: "Upstream", contextWindow: 96000, maxOutputTokens: 7000, supportsReasoning: true, supportsImageInput: true)
+    let profile: NovelTranslationModelProfile = entry.makeProfile(providerName: "Upstream provider")
+    XCTAssertEqual(profile.contextWindow, 96000)
+    XCTAssertEqual(profile.maxOutputTokens, 7000)
+    XCTAssertFalse(profile.hasModifiedUpstreamDefaults)
+    var limits: NovelTranslationModelProfile = profile
+    limits.contextWindow = 32000
+    limits.maxOutputTokens = 1500
+    XCTAssertTrue(limits.hasModifiedUpstreamDefaults)
+    var hidden: NovelTranslationModelProfile = profile
+    hidden.isHidden = true
+    XCTAssertTrue(hidden.hasModifiedUpstreamDefaults)
+    var renamed: NovelTranslationModelProfile = profile
+    renamed.displayName = "Custom"
+    XCTAssertTrue(renamed.hasModifiedUpstreamDefaults)
+    var provider: NovelTranslationModelProfile = profile
+    provider.providerName = "Other"
+    XCTAssertTrue(provider.hasModifiedUpstreamDefaults)
+    var flag: NovelTranslationModelProfile = profile
+    flag.supportsPDFInput = true
+    XCTAssertTrue(flag.hasModifiedUpstreamDefaults)
+    var reasoning: NovelTranslationModelProfile = profile
+    reasoning.supportsReasoning = false
+    XCTAssertTrue(reasoning.hasModifiedUpstreamDefaults)
+    var resetLimits: NovelTranslationModelProfile = profile
+    resetLimits.contextWindow = 0
+    resetLimits.maxOutputTokens = 0
+    XCTAssertFalse(resetLimits.hasModifiedUpstreamDefaults)
+    XCTAssertEqual(resetLimits.effectiveContextWindow, 96000)
+    XCTAssertEqual(resetLimits.effectiveMaxOutputTokens, 7000)
+  }
+
+  func testRestoredDefaultsReturnsActualUpstreamLimitsAndKeepsIdentity() throws {
+    let entry: NovelTranslationModelCatalogEntry = NovelTranslationModelCatalogEntry(modelID: "restore-model", displayName: "Upstream name", contextWindow: 96000, maxOutputTokens: 7000, supportsReasoning: true, supportsImageInput: true, supportsPDFInput: true, supportsAudioInput: true, supportsVideoInput: true, supportsImageOutput: true, supportsAudioOutput: true)
+    let catalog: NovelTranslationModelProfile = entry.makeProfile(providerName: "Upstream provider")
+    let customized: NovelTranslationModelProfile = NovelTranslationModelProfile(identifier: catalog.identifier, modelID: catalog.modelID, displayName: "Custom name", providerName: "Custom provider", contextWindow: 32000, maxOutputTokens: 1500, supportsReasoning: false, isHidden: true, upstreamDefaults: catalog.upstreamDefaults)
+    XCTAssertTrue(customized.hasModifiedUpstreamDefaults)
+    let restored: NovelTranslationModelProfile = customized.restoredDefaults()
+    XCTAssertEqual(restored.identifier, customized.identifier)
+    XCTAssertEqual(restored.modelID, "restore-model")
+    XCTAssertEqual(restored.displayName, "Upstream name")
+    XCTAssertEqual(restored.providerName, "Upstream provider")
+    XCTAssertEqual(restored.contextWindow, 96000)
+    XCTAssertEqual(restored.maxOutputTokens, 7000)
+    XCTAssertEqual(restored.effectiveContextWindow, 96000)
+    XCTAssertEqual(restored.effectiveMaxOutputTokens, 7000)
+    XCTAssertTrue(restored.supportsReasoning)
+    XCTAssertFalse(restored.isHidden)
+    XCTAssertTrue(restored.supportsImageInput)
+    XCTAssertTrue(restored.supportsPDFInput)
+    XCTAssertTrue(restored.supportsAudioInput)
+    XCTAssertTrue(restored.supportsVideoInput)
+    XCTAssertTrue(restored.supportsImageOutput)
+    XCTAssertTrue(restored.supportsAudioOutput)
+    XCTAssertFalse(restored.hasModifiedUpstreamDefaults)
+    var configuration: NovelTranslationConfiguration = NovelTranslationConfiguration(providerName: "Custom provider", model: customized.modelID, models: [customized])
+    configuration.upsertModel(restored)
+    configuration.setActiveModel(restored.modelID)
+    XCTAssertEqual(configuration.activeModelProfile?.identifier, restored.identifier)
+    XCTAssertEqual(configuration.models.count, 1)
+    XCTAssertEqual(configuration.models.first?.identifier, restored.identifier)
+    let encoded: Data = try JSONEncoder().encode(configuration)
+    let decoded: NovelTranslationConfiguration = try JSONDecoder().decode(NovelTranslationConfiguration.self, from: encoded)
+    XCTAssertEqual(decoded.models.first?.identifier, restored.identifier)
+    XCTAssertEqual(decoded.models.first?.contextWindow, 96000)
+    XCTAssertFalse(decoded.models.first?.hasModifiedUpstreamDefaults ?? true)
+  }
+
+  func testThinkingLevelDefaultsOffAndPreservesExplicitSettings() throws {
+    let legacy: NovelTranslationConfiguration = try JSONDecoder().decode(NovelTranslationConfiguration.self, from: Data(#"{"model":"legacy-model"}"#.utf8))
+    XCTAssertEqual(legacy.thinkingLevel, "off")
+    let fresh: NovelTranslationConfiguration = NovelTranslationConfiguration(model: "fresh-model")
+    XCTAssertEqual(fresh.thinkingLevel, "off")
+    for saved: String in ["auto", "low", "medium", "high"] {
+      let data: Data = try JSONSerialization.data(withJSONObject: ["model": "saved-model", "thinkingLevel": saved])
+      let decoded: NovelTranslationConfiguration = try JSONDecoder().decode(NovelTranslationConfiguration.self, from: data)
+      XCTAssertEqual(decoded.thinkingLevel, saved)
+    }
+    let profile: NovelTranslationModelProfile = NovelTranslationModelProfile(modelID: "gpt-6-test", maxOutputTokens: 2400, supportsReasoning: true)
+    let off: NovelTranslationConfiguration = NovelTranslationConfiguration(model: profile.modelID, models: [profile])
+    let offRequest: URLRequest = try NovelTranslationClient(config: off, key: "test-key").makeRequest(prompt: "system", input: "sample")
+    let offBody: [String: Any] = try XCTUnwrap((try JSONSerialization.jsonObject(with: XCTUnwrap(offRequest.httpBody))) as? [String: Any])
+    XCTAssertEqual(offBody["max_completion_tokens"] as? Int, 2400)
+    let high: NovelTranslationConfiguration = NovelTranslationConfiguration(model: profile.modelID, models: [profile], thinkingLevel: "high")
+    let highRequest: URLRequest = try NovelTranslationClient(config: high, key: "test-key").makeRequest(prompt: "system", input: "sample")
+    let highBody: [String: Any] = try XCTUnwrap((try JSONSerialization.jsonObject(with: XCTUnwrap(highRequest.httpBody))) as? [String: Any])
+    XCTAssertEqual(highBody["reasoning_effort"] as? String, "high")
+    XCTAssertNil(offBody["reasoning_effort"])
+  }
+
 }

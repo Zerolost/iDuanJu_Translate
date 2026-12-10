@@ -96,6 +96,54 @@ final class MangaTranslationTests: XCTestCase {
         XCTAssertTrue(state.image === translated)
     }
 
+    func testWholePageRecognitionGroupsSpeechAndRemovesOriginalEnglish() throws {
+        let format: UIGraphicsImageRendererFormat = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let source: UIImage = UIGraphicsImageRenderer(size: CGSize(width: 500, height: 850), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 500, height: 850))
+            UIColor.black.setStroke()
+            UIBezierPath(ovalIn: CGRect(x: 35, y: 90, width: 350, height: 210)).stroke()
+            UIBezierPath(ovalIn: CGRect(x: 235, y: 585, width: 230, height: 180)).stroke()
+            let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 32, weight: .medium), .foregroundColor: UIColor.black]
+            ("I want\nto understand." as NSString).draw(in: CGRect(x: 75, y: 150, width: 285, height: 100), withAttributes: attributes)
+            ("...senpai," as NSString).draw(in: CGRect(x: 268, y: 650, width: 180, height: 50), withAttributes: attributes)
+        }
+        let lines: [MangaOCRLine] = try MangaTextRecognizer.recognize(source, sourceLanguage: "英语")
+        XCTAssertTrue(lines.contains { $0.text.lowercased().contains("senpai") })
+        XCTAssertTrue(lines.contains { $0.text.lowercased().contains("want") && $0.text.lowercased().contains("understand") })
+        let regions: [MangaTranslationRegion] = lines.enumerated().map { index, line in
+            let text: String = line.text.lowercased().contains("senpai") ? "前辈。" : "我想弄明白。"
+            return MangaTranslationRegion(id: index, rect: line.rect, text: text, background: line.background, foreground: line.foreground, eraseImage: line.eraseImage)
+        }
+        let result: UIImage = try MangaTranslationRenderer.render(source, regions: regions)
+        let after: String = try MangaTextRecognizer.recognize(result, sourceLanguage: "英语").map(\.text).joined(separator: " ").lowercased()
+        XCTAssertFalse(after.contains("senpai"))
+        XCTAssertFalse(after.contains("understand"))
+        let attachment: XCTAttachment = XCTAttachment(image: result)
+        attachment.name = "manga-whole-page-cleaned"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testTallPageRecognitionIncludesTextFarBelowViewport() throws {
+        let format: UIGraphicsImageRendererFormat = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let source: UIImage = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 5000), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 600, height: 5000))
+            let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 30), .foregroundColor: UIColor.black]
+            ("The window is open." as NSString).draw(in: CGRect(x: 80, y: 330, width: 450, height: 70), withAttributes: attributes)
+            ("I am still here." as NSString).draw(in: CGRect(x: 100, y: 4410, width: 380, height: 70), withAttributes: attributes)
+        }
+        let lines: [MangaOCRLine] = try MangaTextRecognizer.recognize(source, sourceLanguage: "英语")
+        XCTAssertTrue(lines.contains { $0.text.lowercased().contains("window") })
+        XCTAssertTrue(lines.contains { $0.text.lowercased().contains("still") })
+        XCTAssertTrue(lines.contains { $0.rect.minY > 0.8 })
+    }
+
     private func makeRegion(text: String) -> MangaTranslationRegion {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

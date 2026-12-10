@@ -3,6 +3,15 @@ import XCTest
 final class MangaTranslationUITests: XCTestCase {
   private var app: XCUIApplication!
 
+  private func launchApp() {
+    app = XCUIApplication()
+    app.launchEnvironment["STV_HERO_STILL"] = "1"
+    app.launchEnvironment["STV_HOME_TAB"] = "manga"
+    app.launchEnvironment["STV_MANGA_FIXTURE"] = "1"
+    app.launchEnvironment["STV_TRANSLATION_TEST_SCOPE"] = UUID().uuidString
+    app.launch()
+  }
+
   private func element(_ identifier: String) -> XCUIElement {
     app.descendants(matching: .any)[identifier].firstMatch
   }
@@ -10,6 +19,7 @@ final class MangaTranslationUITests: XCTestCase {
   private func tap(_ identifier: String) {
     let target: XCUIElement = element(identifier)
     XCTAssertTrue(target.waitForExistence(timeout: 15))
+    scrollTo(target)
     target.tap()
   }
 
@@ -22,11 +32,7 @@ final class MangaTranslationUITests: XCTestCase {
 
   func testVerticalScrollRoundTripAndChromeVisibility() {
     continueAfterFailure = false
-    app = XCUIApplication()
-    app.launchEnvironment["STV_HERO_STILL"] = "1"
-    app.launchEnvironment["STV_HOME_TAB"] = "manga"
-    app.launchEnvironment["STV_MANGA_FIXTURE"] = "1"
-    app.launch()
+    launchApp()
     tap("manga.cell.fx0")
     let favorite = element("manga.favorite")
     XCTAssertTrue(favorite.waitForExistence(timeout: 10))
@@ -83,11 +89,7 @@ final class MangaTranslationUITests: XCTestCase {
 
   func testTranslationModelSettingsExposeProtocolAndPerModelCapabilities() {
     continueAfterFailure = false
-    app = XCUIApplication()
-    app.launchEnvironment["STV_HERO_STILL"] = "1"
-    app.launchEnvironment["STV_HOME_TAB"] = "manga"
-    app.launchEnvironment["STV_MANGA_FIXTURE"] = "1"
-    app.launch()
+    launchApp()
     tap("manga.cell.fx0")
     tap("manga.read")
     let translation: XCUIElement = element("manga.translation")
@@ -114,11 +116,105 @@ final class MangaTranslationUITests: XCTestCase {
       "translation.modelDetail.videoInput",
       "translation.modelDetail.imageOutput",
       "translation.modelDetail.audioOutput",
-      "translation.modelDetail.restoreDefaults",
       "translation.modelDetail.quickTest"
     ] {
       XCTAssertTrue(element(identifier).waitForExistence(timeout: 5), identifier)
     }
+    XCTAssertFalse(element("translation.modelDetail.restoreDefaults").exists)
     screenshot("translation-model-details")
+    scrollTo(element("translation.modelDetail.hidden"))
+    screenshot("translation-model-capabilities")
+    scrollTo(element("translation.modelDetail.quickTest"))
+    screenshot("translation-model-test-controls")
+  }
+
+  private func scrollTo(_ target: XCUIElement, limit: Int = 5) {
+    guard !target.isHittable else { return }
+    for _: Int in 0..<limit {
+      app.swipeUp()
+      if target.isHittable { return }
+    }
+    for _: Int in 0..<(limit * 2) {
+      app.swipeDown()
+      if target.isHittable { return }
+    }
+    XCTAssertTrue(target.isHittable, target.identifier)
+  }
+
+  private func openTranslationSettings() {
+    tap("manga.cell.fx0")
+    tap("manga.read")
+    let translation: XCUIElement = element("manga.translation")
+    XCTAssertTrue(translation.waitForExistence(timeout: 10))
+    translation.press(forDuration: 0.8)
+    XCTAssertTrue(element("translation.settings.endpoint").waitForExistence(timeout: 10))
+  }
+
+  private func replaceText(_ field: XCUIElement, with text: String) {
+    scrollTo(field)
+    field.tap()
+    if let value = field.value as? String, !value.isEmpty {
+      field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count))
+    }
+    field.typeText(text)
+  }
+
+  func testTranslationSettingsKeepsDraftCredentialsAndWarnsOnPlaintextHTTP() {
+    continueAfterFailure = false
+    launchApp()
+    openTranslationSettings()
+    let apiKey: XCUIElement = element("translation.settings.apiKey")
+    replaceText(apiKey, with: "sk-draft-keep")
+    let displayedKey: String = apiKey.value as? String ?? ""
+    XCTAssertFalse(displayedKey.isEmpty)
+    let endpoint: XCUIElement = element("translation.settings.endpoint")
+    replaceText(endpoint, with: "http://127.0.0.1:8080/v1")
+    XCTAssertTrue(element("translation.settings.httpWarning").waitForExistence(timeout: 5))
+    XCTAssertTrue(apiKey.exists)
+    XCTAssertEqual(apiKey.value as? String, displayedKey)
+    screenshot("translation-settings-http-warning")
+    tap("translation.settings.save")
+    XCTAssertTrue(element("manga.translation").waitForExistence(timeout: 10))
+    element("manga.translation").press(forDuration: 0.8)
+    XCTAssertTrue(element("translation.settings.apiKey").waitForExistence(timeout: 10))
+    XCTAssertEqual(element("translation.settings.apiKey").value as? String, displayedKey)
+    XCTAssertEqual(element("translation.settings.endpoint").value as? String, "http://127.0.0.1:8080/v1")
+    screenshot("translation-settings-saved-plaintext")
+  }
+
+  func testTranslationSettingsDoNotPersistWithoutExplicitSave() {
+    continueAfterFailure = false
+    launchApp()
+    openTranslationSettings()
+    let userAgent: XCUIElement = element("translation.settings.userAgent")
+    replaceText(userAgent, with: "DraftUA/1.0")
+    tap("translation.settings.close")
+    let readerButton: XCUIElement = element("manga.translation")
+    XCTAssertTrue(readerButton.waitForExistence(timeout: 10))
+    readerButton.press(forDuration: 0.8)
+    XCTAssertTrue(element("translation.settings.userAgent").waitForExistence(timeout: 10))
+    XCTAssertNotEqual(element("translation.settings.userAgent").value as? String, "DraftUA/1.0")
+    let reopened: XCUIElement = element("translation.settings.userAgent")
+    replaceText(reopened, with: "SavedUA/1.0")
+    tap("translation.settings.save")
+    XCTAssertTrue(element("manga.translation").waitForExistence(timeout: 10))
+    element("manga.translation").press(forDuration: 0.8)
+    XCTAssertTrue(element("translation.settings.userAgent").waitForExistence(timeout: 10))
+    XCTAssertEqual(element("translation.settings.userAgent").value as? String, "SavedUA/1.0")
+    screenshot("translation-settings-explicit-save")
+  }
+
+  func testTranslationModelManagerRejectsDuplicateManualModel() {
+    continueAfterFailure = false
+    launchApp()
+    openTranslationSettings()
+    tap("translation.models.open")
+    let manual: XCUIElement = element("translation.models.manualID")
+    XCTAssertTrue(manual.waitForExistence(timeout: 10))
+    replaceText(manual, with: "gpt-4o-mini")
+    tap("translation.models.manualAdd")
+    XCTAssertTrue(app.staticTexts["该模型已存在，已切换到现有档案。"].waitForExistence(timeout: 5))
+    XCTAssertTrue(element("translation.models.settings.gpt-4o-mini").exists)
+    screenshot("translation-model-duplicate-guard")
   }
 }

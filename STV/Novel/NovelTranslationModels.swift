@@ -44,7 +44,7 @@ struct NovelTranslationModelManagerView: View {
             .buttonStyle(.plain)
             .disabled(fetching)
             .accessibilityIdentifier("translation.models.fetch")
-            Text("按当前 API 格式获取此 HTTPS 服务商的模型目录。仅向当前服务商发送凭据，不接受跨主机重定向。")
+            Text("按当前 API 格式获取服务商模型目录。凭据仅发送到填写的地址，不跟随重定向；HTTP 不加密传输。")
               .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
             if let catalogMessage {
               Text(catalogMessage).font(.system(size: 12)).foregroundStyle(STVTheme.secondary).textSelection(.enabled)
@@ -81,7 +81,7 @@ struct NovelTranslationModelManagerView: View {
                 Label("添加所选模型（\(selectedCatalogIDs.count)）", systemImage: "plus.circle.fill")
                   .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
                   .frame(maxWidth: .infinity).frame(height: 46)
-                  .background(Capsule().fill(STVTheme.accent))
+                  .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(STVTheme.accent))
               }
               .buttonStyle(PressScale(scale: 0.98))
               .disabled(selectedCatalogIDs.isEmpty)
@@ -101,10 +101,12 @@ struct NovelTranslationModelManagerView: View {
             }
             .buttonStyle(.plain)
             .disabled(manualModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityIdentifier("translation.models.manualAdd")
           }
         }
         .padding(16)
       }
+      .compatOnChange(of: configuration.models.map(\.modelID)) { _ in filterAddedCatalogModels() }
       .background(STVTheme.bg.ignoresSafeArea())
       .navigationTitle("模型列表")
       .navigationBarTitleDisplayMode(.inline)
@@ -192,13 +194,23 @@ struct NovelTranslationModelManagerView: View {
     fetching = true
     catalogMessage = nil
     do {
-      catalog = try await NovelTranslationClient(config: configuration, key: key, authorizationHeader: authorizationHeader).models()
-      selectedCatalogIDs = Set(catalog.filter { entry in !configuration.models.contains(where: { $0.modelID == entry.modelID }) }.map(\.modelID))
-      catalogMessage = catalog.isEmpty ? "接口成功，但没有返回模型 ID。" : nil
+      let fetched: [NovelTranslationModelCatalogEntry] = try await NovelTranslationClient(config: configuration, key: key, authorizationHeader: authorizationHeader).models()
+      catalog = fetched.filter { entry in !configuration.models.contains(where: { $0.modelID == entry.modelID }) }
+      selectedCatalogIDs = Set(catalog.map(\.modelID))
+      if catalog.isEmpty {
+        catalogMessage = fetched.isEmpty ? "接口成功，但没有返回模型 ID。" : "上游返回的模型都已添加。"
+      }
     } catch {
       catalogMessage = "获取失败：\(error.localizedDescription)"
     }
     fetching = false
+  }
+
+  private func filterAddedCatalogModels() {
+    guard !catalog.isEmpty else { return }
+    let added: Set<String> = Set(configuration.models.map(\.modelID))
+    catalog.removeAll { added.contains($0.modelID) }
+    selectedCatalogIDs.formIntersection(Set(catalog.map(\.modelID)))
   }
 
   private func addSelectedCatalogModels() {
@@ -208,6 +220,7 @@ struct NovelTranslationModelManagerView: View {
       next.upsertModel(entry.makeProfile(providerName: configuration.providerName))
     }
     configuration = next
+    filterAddedCatalogModels()
     selectedCatalogIDs.removeAll()
   }
 
@@ -265,8 +278,9 @@ struct NovelTranslationModelDetailView: View {
   @State private var supportsImageOutput: Bool
   @State private var supportsAudioOutput: Bool
   @State private var testing = false
-  @State private var quickTestMessage = ""
-  @State private var showQuickTestResult = false
+  @State private var quickTestProgress: Double?
+  @State private var quickTestResult: NovelTranslationQuickTestResult?
+  @State private var quickTestError: String?
 
   init(profile: NovelTranslationModelProfile, configuration: NovelTranslationConfiguration, key: String, authorizationHeader: String, onSave: @escaping (NovelTranslationModelProfile) -> Void) {
     self.profile = profile
@@ -277,8 +291,8 @@ struct NovelTranslationModelDetailView: View {
     _modelID = State(initialValue: profile.modelID)
     _displayName = State(initialValue: profile.displayName)
     _providerName = State(initialValue: profile.providerName)
-    _contextWindow = State(initialValue: profile.contextWindow == 0 ? "" : String(profile.contextWindow))
-    _maxOutputTokens = State(initialValue: profile.maxOutputTokens == 0 ? "" : String(profile.maxOutputTokens))
+    _contextWindow = State(initialValue: profile.effectiveContextWindow == 0 ? "" : String(profile.effectiveContextWindow))
+    _maxOutputTokens = State(initialValue: profile.effectiveMaxOutputTokens == 0 ? "" : String(profile.effectiveMaxOutputTokens))
     _supportsReasoning = State(initialValue: profile.supportsReasoning)
     _isHidden = State(initialValue: profile.isHidden)
     _supportsImageInput = State(initialValue: profile.supportsImageInput)
@@ -341,6 +355,12 @@ struct NovelTranslationModelDetailView: View {
           Text("将上下文窗口留空以使用自动检测的值。最大输出 Token 留空则使用服务商默认值。")
             .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
             .padding(.horizontal, 16)
+          if profile.upstreamDefaults != nil {
+            Text("上游默认：上下文 \(profile.defaultContextWindow)，输出 \(profile.defaultMaxOutputTokens)；模型 ID \(profile.modelID)。")
+              .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
+              .padding(.horizontal, 16)
+              .accessibilityIdentifier("translation.modelDetail.upstreamDefaults")
+          }
 
           section("模型选择") {
             Toggle("隐藏", isOn: $isHidden)
@@ -370,17 +390,20 @@ struct NovelTranslationModelDetailView: View {
               .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
           }
 
-          Button(action: restoreDefaults) {
-            Label("恢复默认", systemImage: "arrow.counterclockwise")
-              .font(.system(size: 14, weight: .semibold)).foregroundStyle(.red)
-              .frame(maxWidth: .infinity, alignment: .leading).frame(height: 48)
-              .padding(.horizontal, 16)
+          if hasUpstreamChanges {
+            Button(action: restoreDefaults) {
+              Label("恢复默认", systemImage: "arrow.counterclockwise")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.red)
+                .frame(maxWidth: .infinity, alignment: .leading).frame(height: 48)
+                .padding(.horizontal, 16)
+            }
+            .buttonStyle(PressScale(scale: 0.99))
+            .liquidGlass(corner: 22, tone: .panel)
+            .accessibilityIdentifier("translation.modelDetail.restoreDefaults")
+            Text("恢复上游记录的实际上下文、输出上限与能力标记。")
+              .font(.system(size: 12)).foregroundStyle(STVTheme.secondary).padding(.horizontal, 16)
           }
-          .buttonStyle(PressScale(scale: 0.99))
-          .liquidGlass(corner: 22, tone: .panel)
-          .accessibilityIdentifier("translation.modelDetail.restoreDefaults")
-          Text("清除此模型的自定义能力设置，并恢复自动推断值。")
-            .font(.system(size: 12)).foregroundStyle(STVTheme.secondary).padding(.horizontal, 16)
 
           Button {
             Task { await quickTest() }
@@ -396,10 +419,50 @@ struct NovelTranslationModelDetailView: View {
             .liquidGlass(corner: 22, tone: .panel)
           }
           .buttonStyle(PressScale(scale: 0.99))
+          .translationProgressRing(progress: quickTestProgress, inset: 2)
           .disabled(testing || modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           .accessibilityIdentifier("translation.modelDetail.quickTest")
-          Text("针对该模型发起一次短文本测试。此操作会向配置的服务商发送一条真实请求。")
+          Text("验证翻译、指令遵循及可测试模态，可能向所选服务发送多条小请求。未验证的能力会单独标明。")
             .font(.system(size: 12)).foregroundStyle(STVTheme.secondary).padding(.horizontal, 16)
+
+          if let quickTestResult {
+            section("测试结果") {
+              ForEach(quickTestResult.checks) { check in
+                HStack(alignment: .top, spacing: 8) {
+                  Image(systemName: quickTestIcon(check.status))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(quickTestColor(check.status))
+                    .frame(width: 18)
+                  VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                      Text(check.title).font(.system(size: 13, weight: .medium)).foregroundStyle(STVTheme.text)
+                      Spacer(minLength: 4)
+                      Text(quickTestStatusTitle(check.status))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(quickTestColor(check.status))
+                    }
+                    if !check.detail.isEmpty {
+                      Text(check.detail)
+                        .font(.system(size: 11)).foregroundStyle(STVTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                  }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("translation.modelDetail.check.\(check.id)")
+              }
+              Text(quickTestResult.passed ? "必需检查已通过。" : "存在未通过的必需检查，请按条目排查。")
+                .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
+                .accessibilityIdentifier("translation.modelDetail.testSummary")
+            }
+          }
+          if let quickTestError {
+            Text(quickTestError)
+              .font(.system(size: 12)).foregroundStyle(STVTheme.accentWarm)
+              .textSelection(.enabled)
+              .padding(.horizontal, 16)
+              .accessibilityIdentifier("translation.modelDetail.testError")
+          }
         }
         .padding(16)
       }
@@ -420,11 +483,6 @@ struct NovelTranslationModelDetailView: View {
           .disabled(modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           .accessibilityIdentifier("translation.modelDetail.save")
         }
-      }
-      .alert("快速测试", isPresented: $showQuickTestResult) {
-        Button("完成", role: .cancel) { }
-      } message: {
-        Text(quickTestMessage)
       }
     }
   }
@@ -454,8 +512,8 @@ struct NovelTranslationModelDetailView: View {
     modelID = profile.modelID
     displayName = defaults.displayName
     providerName = defaults.providerName
-    contextWindow = ""
-    maxOutputTokens = ""
+    contextWindow = defaults.effectiveContextWindow == 0 ? "" : String(defaults.effectiveContextWindow)
+    maxOutputTokens = defaults.effectiveMaxOutputTokens == 0 ? "" : String(defaults.effectiveMaxOutputTokens)
     supportsReasoning = defaults.supportsReasoning
     isHidden = defaults.isHidden
     supportsImageInput = defaults.supportsImageInput
@@ -469,6 +527,10 @@ struct NovelTranslationModelDetailView: View {
   @MainActor
   private func quickTest() async {
     testing = true
+    quickTestProgress = 0
+    defer { testing = false; quickTestProgress = nil }
+    quickTestResult = nil
+    quickTestError = nil
     var testProfile: NovelTranslationModelProfile = makeProfile()
     testProfile.isHidden = false
     var testConfiguration: NovelTranslationConfiguration = configuration
@@ -476,14 +538,46 @@ struct NovelTranslationModelDetailView: View {
     testConfiguration.model = testProfile.modelID
     testConfiguration.normalizeModels()
     do {
-      let result = try await NovelTranslationClient(config: testConfiguration, key: key, authorizationHeader: authorizationHeader)
-        .snippet("请将短语 ‘A quiet evening’ 翻译成简体中文，只返回译文。")
-      quickTestMessage = "请求成功：\n\(result)"
+      quickTestResult = try await NovelTranslationClient(config: testConfiguration, key: key, authorizationHeader: authorizationHeader).quickTest(progress: { completed, total in
+        Task { @MainActor in
+          guard testing else { return }
+          quickTestProgress = max(quickTestProgress ?? 0, Double(completed) / Double(max(1, total)))
+        }
+      })
+    } catch is CancellationError {
     } catch {
-      quickTestMessage = "请求失败：\n\(error.localizedDescription)"
+      quickTestError = "测试失败：\(error.localizedDescription)"
     }
-    testing = false
-    showQuickTestResult = true
+  }
+
+  private var hasUpstreamChanges: Bool {
+    makeProfile().hasModifiedUpstreamDefaults
+  }
+
+  private func quickTestStatusTitle(_ status: NovelTranslationQuickTestStatus) -> String {
+    switch status {
+    case .passed: return "通过"
+    case .failed: return "失败"
+    case .unsupported: return "不支持"
+    case .notTested: return "未测试"
+    }
+  }
+
+  private func quickTestIcon(_ status: NovelTranslationQuickTestStatus) -> String {
+    switch status {
+    case .passed: return "checkmark.circle.fill"
+    case .failed: return "xmark.circle.fill"
+    case .unsupported: return "minus.circle"
+    case .notTested: return "questionmark.circle"
+    }
+  }
+
+  private func quickTestColor(_ status: NovelTranslationQuickTestStatus) -> Color {
+    switch status {
+    case .passed: return STVTheme.accent
+    case .failed: return STVTheme.accentWarm
+    case .unsupported, .notTested: return STVTheme.secondary
+    }
   }
 
   private func fieldRow<Field: View>(_ title: String, @ViewBuilder field: () -> Field) -> some View {

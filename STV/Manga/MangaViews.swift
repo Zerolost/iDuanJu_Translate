@@ -312,7 +312,8 @@ private struct MangaMetadataTranslationControl: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(STVTheme.accent)
                     .padding(.horizontal, 9).padding(.vertical, 6)
-                    .background(Capsule().fill(STVTheme.accent.opacity(0.10)))
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(STVTheme.accent.opacity(0.10)))
+                    .translationProgressRing(progress: model.currentProgress, inset: 1)
             }
             .buttonStyle(PressScale(scale: 0.96))
             .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in
@@ -334,19 +335,13 @@ private struct MangaMetadataTranslationControl: View {
 
 private struct MangaCatalogEntry: View {
     let item: MangaItem
-    @StateObject private var model = NovelMetadataTranslationModel()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            NavigationLink(value: Route.manga(item)) {
-                MangaCell(item: item, displayedTitle: model.isShowingTranslation ? model.translatedTitle : nil)
-            }
-            .buttonStyle(PressScale(scale: 0.97))
-            .accessibilityIdentifier("manga.cell.\(item.mangaId)")
-            MangaMetadataTranslationControl(model: model)
+        NavigationLink(value: Route.manga(item)) {
+            MangaCell(item: item)
         }
-        .onAppear { model.updateInput(sourceID: item.id, title: item.title, intro: "") }
-        .onDisappear { model.cancel() }
+        .buttonStyle(PressScale(scale: 0.97))
+        .accessibilityIdentifier("manga.cell.\(item.mangaId)")
     }
 }
 
@@ -702,7 +697,10 @@ struct MangaReaderView: View {
             refreshTranslationTargets()
         }
         .onAppear { MusicPlayerEngine.shared.enterImmersive("mangaReader") }
-        .onDisappear { MusicPlayerEngine.shared.leaveImmersive("mangaReader") }
+        .onDisappear {
+            MusicPlayerEngine.shared.leaveImmersive("mangaReader")
+            translationController.updateVisiblePages([], selectedPageKey: nil)
+        }
     }
 
     private var translationToggle: some View {
@@ -722,6 +720,7 @@ struct MangaReaderView: View {
                 .background(.ultraThinMaterial, in: Circle())
                 .background(Color.black.opacity(0.22), in: Circle())
                 .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.7))
+                .translationProgressRing(progress: translationController.currentProgress, inset: 2)
                 .contentShape(Circle())
         }
         .buttonStyle(PressScale(scale: 0.94))
@@ -756,8 +755,13 @@ struct MangaReaderView: View {
                 targets.insert(candidate)
             }
         }
-        let context = "漫画：\(item.title)；章节：\(chapter.title)。结合场景理解对白和角色语气，保持简洁。"
-        let requests = targets.sorted().map { pageIndex in
+        let context: String = "漫画：\(item.title)；章节：\(chapter.title)。数组内每一项是一整块对白，先通读整页再翻译，保持角色、指代和情绪一致。所有对白都应译成目标语言，包括短句与称呼；不要漏译，不要照抄未翻译的外语，不增添内容，保持简洁。"
+        let ordered: [Int] = targets.sorted { (left: Int, right: Int) -> Bool in
+            let leftDistance: Int = abs(left - page)
+            let rightDistance: Int = abs(right - page)
+            return leftDistance == rightDistance ? left > right : leftDistance < rightDistance
+        }
+        let requests = ordered.map { pageIndex in
             MangaTranslationRequest(pageKey: pageKey(pageIndex), url: pages[pageIndex], headers: provider.imageHeaders, context: context)
         }
         translationController.updateVisiblePages(requests, selectedPageKey: pageKey(page))
