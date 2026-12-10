@@ -431,6 +431,9 @@ final class NovelTranslationStore: ObservableObject {
 
   typealias ChapterLoader = @MainActor (NovelBook, Int) async throws -> String
   typealias ChapterTranslator = @Sendable (NovelTranslationConfiguration, String, String, String, String, NovelTranslationProgress?) async throws -> String
+  typealias CredentialReader = @MainActor (String) -> String?
+  typealias CredentialWriter = @MainActor (String, String) -> Void
+  typealias CredentialDeleter = @MainActor (String) -> Void
 
   private struct TranslationWork {
     let ticket: UUID
@@ -451,6 +454,9 @@ final class NovelTranslationStore: ObservableObject {
   private let chapterLoader: ChapterLoader
   private let chapterTranslator: ChapterTranslator
   private let keychainScope: String
+  private let credentialReader: CredentialReader
+  private let credentialWriter: CredentialWriter
+  private let credentialDeleter: CredentialDeleter
   private var configurationFingerprint: String
   private var workRevision: UUID = UUID()
   private var inFlight: [String: TranslationWork] = [:]
@@ -468,7 +474,7 @@ final class NovelTranslationStore: ObservableObject {
   private static let keychainService = "com.local.STV.novel.translation"
   private static let cacheDirectoryName = "translation"
 
-  init(defaults: UserDefaults = .standard, fileManager: FileManager = .default, chapterLoader: ChapterLoader? = nil, chapterTranslator: ChapterTranslator? = nil, keychainScope: String = "") {
+  init(defaults: UserDefaults = .standard, fileManager: FileManager = .default, chapterLoader: ChapterLoader? = nil, chapterTranslator: ChapterTranslator? = nil, keychainScope: String = "", credentialReader: CredentialReader? = nil, credentialWriter: CredentialWriter? = nil, credentialDeleter: CredentialDeleter? = nil) {
     let resolvedDefaults: UserDefaults
     let resolvedKeychainScope: String
 #if DEBUG
@@ -484,9 +490,15 @@ final class NovelTranslationStore: ObservableObject {
     resolvedDefaults = defaults
     resolvedKeychainScope = keychainScope
 #endif
+    let resolvedCredentialReader: CredentialReader = credentialReader ?? { (account: String) -> String? in Self.keychainValue(account: account) }
+    let resolvedCredentialWriter: CredentialWriter = credentialWriter ?? { (account: String, value: String) -> Void in KeychainStore.set(value, account: account) }
+    let resolvedCredentialDeleter: CredentialDeleter = credentialDeleter ?? { (account: String) -> Void in KeychainStore.delete(account: account) }
     self.defaults = resolvedDefaults
     self.fileManager = fileManager
     self.keychainScope = resolvedKeychainScope
+    self.credentialReader = resolvedCredentialReader
+    self.credentialWriter = resolvedCredentialWriter
+    self.credentialDeleter = resolvedCredentialDeleter
     self.chapterLoader = chapterLoader ?? { (book: NovelBook, chapter: Int) -> String in
       if book.isWeb, !NovelStore.shared.isCached(book, chapter) {
         try await NovelWebLoader.shared.load(book, chapter)
@@ -506,7 +518,7 @@ final class NovelTranslationStore: ObservableObject {
     configuration = initialConfiguration
     readerEnabled = resolvedDefaults.bool(forKey: Self.readerEnabledKey)
     configurationFingerprint = Self.fingerprint(initialConfiguration)
-    status = Self.keychainValue(account: apiKeyAccount) == nil && Self.keychainValue(account: authHeaderAccount) == nil ? .disabled : .ready
+    status = self.credentialReader(apiKeyAccount) == nil && self.credentialReader(authHeaderAccount) == nil ? .disabled : .ready
   }
 
   private var apiKeyAccount: String { Self.keychainAccount + keychainScope }
@@ -519,12 +531,12 @@ final class NovelTranslationStore: ObservableObject {
   var statusText: String { status.text }
 
   var apiKey: String {
-    get { Self.keychainValue(account: apiKeyAccount) ?? "" }
+    get { credentialReader(apiKeyAccount) ?? "" }
     set {
       let value: String = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
       guard value != apiKey else { return }
-      if value.isEmpty { KeychainStore.delete(account: apiKeyAccount) }
-      else { KeychainStore.set(value, account: apiKeyAccount) }
+      if value.isEmpty { credentialDeleter(apiKeyAccount) }
+      else { credentialWriter(apiKeyAccount, value) }
       cancelAllTranslations()
       status = isEnabled ? .ready : .disabled
     }
@@ -534,12 +546,12 @@ final class NovelTranslationStore: ObservableObject {
   func clearAPIKey() { apiKey = "" }
 
   var authorizationHeader: String {
-    get { Self.keychainValue(account: authHeaderAccount) ?? "" }
+    get { credentialReader(authHeaderAccount) ?? "" }
     set {
       let value: String = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
       guard value != authorizationHeader else { return }
-      if value.isEmpty { KeychainStore.delete(account: authHeaderAccount) }
-      else { KeychainStore.set(value, account: authHeaderAccount) }
+      if value.isEmpty { credentialDeleter(authHeaderAccount) }
+      else { credentialWriter(authHeaderAccount, value) }
       cancelAllTranslations()
       status = isEnabled ? .ready : .disabled
     }

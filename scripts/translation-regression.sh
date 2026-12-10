@@ -64,7 +64,9 @@ xcodebuild \
   -destination "platform=iOS Simulator,id=$SIM" \
   -derivedDataPath DerivedDataRelease \
   -resultBundlePath "$RUNNER_TEMP/translation-validation/tests.xcresult" \
-  CODE_SIGNING_ALLOWED=NO \
+  CODE_SIGNING_ALLOWED=YES \
+  CODE_SIGN_IDENTITY=- \
+  CODE_SIGNING_REQUIRED=NO \
   ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES=YES \
   ENABLE_DEBUG_DYLIB=NO \
   DEAD_CODE_STRIPPING=YES \

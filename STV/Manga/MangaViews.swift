@@ -530,9 +530,10 @@ struct MangaDetailView: View {
 
     private var hero: some View {
         HStack(alignment: .top, spacing: 16) {
-            CoverView(url: detail?.item.cover ?? item.cover, headers: provider.imageHeaders, corner: 14, maxPixelSize: CoverPixels.poster, fallback: item.cover).frame(width: 116, height: 155)
+            CoverView(url: detail?.item.cover ?? item.cover, headers: provider.imageHeaders, corner: 14, maxPixelSize: CoverPixels.poster, fallback: item.cover, a11yID: "manga.detail.cover")
+                .frame(width: 116, height: 155)
+                .accessibilityLabel("漫画封面")
                 .background { RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black.shadow(.drop(color: .black.opacity(0.28), radius: 12, y: 8))).padding(1) }
-                .accessibilityIdentifier("manga.detail.cover")
             VStack(alignment: .leading, spacing: 7) {
                 DSStatus(text: item.source.label, tone: .accent)
                 Text(metadataTranslation.isShowingTranslation ? metadataTranslation.translatedTitle ?? metadataTitle : metadataTitle).dsFont(22, .heavy, relativeTo: .title2).foregroundStyle(STVTheme.text).lineLimit(3)
@@ -541,6 +542,7 @@ struct MangaDetailView: View {
                     .dsFont(12, relativeTo: .caption).foregroundStyle(STVTheme.secondary).lineLimit(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
             .accessibilityIdentifier("manga.detail.metadata")
             Spacer(minLength: 0)
         }
@@ -640,7 +642,7 @@ struct MangaReaderView: View {
     @State private var showTranslationSettings = false
     @State private var longPressTriggered = false
     @StateObject private var translationController = MangaTranslationController()
-    private let translationSettings = NovelTranslationStore.shared
+    @ObservedObject private var translationSettings = NovelTranslationStore.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutMetrics) private var layout
@@ -671,7 +673,10 @@ struct MangaReaderView: View {
         }
         .statusBarHidden(!chrome)
         .task(id: index) { await load() }
-        .onReceive(translationSettings.$configuration.removeDuplicates()) { _ in translationController.configurationDidChange(); refreshTranslationTargets() }
+        .compatOnChange(of: translationSettings.configuration) { _ in
+            translationController.configurationDidChange()
+            refreshTranslationTargets()
+        }
         .compatOnChange(of: page) { p in
             zoomed = false
             if !vertical { translationController.selectPage(pageKey(p)); refreshTranslationTargets() }

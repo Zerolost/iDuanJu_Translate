@@ -139,9 +139,10 @@ final class MangaTranslationTests: XCTestCase {
             ("I am still here." as NSString).draw(in: CGRect(x: 100, y: 4410, width: 380, height: 70), withAttributes: attributes)
         }
         let lines: [MangaOCRLine] = try MangaTextRecognizer.recognize(source, sourceLanguage: "英语")
-        XCTAssertTrue(lines.contains { $0.text.lowercased().contains("window") })
-        XCTAssertTrue(lines.contains { $0.text.lowercased().contains("still") })
-        XCTAssertTrue(lines.contains { $0.rect.minY > 0.8 })
+        let recognized: String = lines.map { "text=\($0.text) rect=\($0.rect)" }.joined(separator: "; ")
+        XCTAssertTrue(lines.contains { $0.text.lowercased().contains("window") }, "window not recognized; lines: \(recognized)")
+        XCTAssertTrue(lines.contains { $0.text.lowercased().contains("still") }, "still not recognized; lines: \(recognized)")
+        XCTAssertTrue(lines.contains { $0.rect.minY > 0.8 }, "no line below 80%; lines: \(recognized)")
     }
 
     private func makeRegion(text: String) -> MangaTranslationRegion {
@@ -179,8 +180,6 @@ final class MangaTranslationTests: XCTestCase {
         var bytes = [UInt8](repeating: 0, count: cgImage.width * cgImage.height * 4)
         let success = bytes.withUnsafeMutableBytes { buffer -> Bool in
             guard let context = CGContext(data: buffer.baseAddress, width: cgImage.width, height: cgImage.height, bitsPerComponent: 8, bytesPerRow: cgImage.width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
-            context.translateBy(x: 0, y: CGFloat(cgImage.height))
-            context.scaleBy(x: 1, y: -1)
             context.draw(cgImage, in: CGRect(x: 0, y: 0, width: CGFloat(cgImage.width), height: CGFloat(cgImage.height)))
             return true
         }

@@ -43,6 +43,8 @@ final class MangaTranslationUITests: XCTestCase {
     let cover = element("manga.detail.cover")
     let metadata = element("manga.detail.metadata")
     XCTAssertTrue(cover.exists)
+    XCTAssertTrue(cover.isHittable)
+    XCTAssertEqual(cover.label, "漫画封面")
     XCTAssertTrue(metadata.exists)
     XCTAssertLessThan(abs(cover.frame.minY - metadata.frame.minY), 8)
     let originalFavoriteLabel = favorite.label

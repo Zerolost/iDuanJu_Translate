@@ -147,7 +147,7 @@ final class NovelTranslationRuntimeTests: XCTestCase {
       spy.beginTranslate(original)
       defer { spy.endTranslate(original) }
       do {
-        if let gate = translateGate { await gate.wait(Self.index(of: original)) }
+        if let gate = translateGate { await gate.wait(Int(original.split(separator: "-").last ?? "0") ?? 0) }
         try Task.checkCancellation()
       } catch {
         let cancelledChapter: Int = Int(original.split(separator: "-").last ?? "0") ?? 0
@@ -162,9 +162,22 @@ final class NovelTranslationRuntimeTests: XCTestCase {
       }
       return "T-" + original
     }
-    let store = NovelTranslationStore(defaults: defaults, fileManager: .default, chapterLoader: loader, chapterTranslator: translator, keychainScope: "-\(UUID().uuidString)")
+    let credentials: RuntimeCredentials = RuntimeCredentials()
+    let store = NovelTranslationStore(
+      defaults: defaults,
+      fileManager: .default,
+      chapterLoader: loader,
+      chapterTranslator: translator,
+      keychainScope: "-\(UUID().uuidString)",
+      credentialReader: { (account: String) -> String? in credentials.values[account] },
+      credentialWriter: { (account: String, value: String) -> Void in credentials.values[account] = value },
+      credentialDeleter: { (account: String) -> Void in credentials.values[account] = nil }
+    )
     store.setAuthorizationHeader("Bearer runtime-test")
     store.readerEnabled = true
+    XCTAssertEqual(store.authorizationHeader, "Bearer runtime-test", "test credentials must round-trip without Keychain")
+    XCTAssertTrue(store.readerEnabled)
+    XCTAssertTrue(store.isEnabled, "reader jobs require a working injected credential backend")
     return store
   }
 
@@ -281,4 +294,9 @@ final class RuntimeGate: @unchecked Sendable {
     defer { lock.unlock() }
     return !(waiters[chapter]?.isEmpty ?? true)
   }
+}
+
+@MainActor
+final class RuntimeCredentials {
+  var values: [String: String] = [:]
 }

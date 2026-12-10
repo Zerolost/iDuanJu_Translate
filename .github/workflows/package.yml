@@ -71,8 +71,33 @@ jobs:
             DerivedDataRelease/SourcePackages
           key: ${{ runner.os }}-swift-packages-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
           restore-keys: ${{ runner.os }}-swift-packages-
+      - name: Restore native build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            DerivedDataRelease/Build
+            DerivedDataRelease/ModuleCache.noindex
+          key: intel-native-build-v1-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}-${{ github.sha }}
+          restore-keys: |
+            intel-native-build-v1-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}-
       - name: Run translation and reader regressions
         run: bash scripts/translation-regression.sh
+      - name: Save native build cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            DerivedDataRelease/Build
+            DerivedDataRelease/ModuleCache.noindex
+          key: intel-native-build-v1-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}-${{ github.sha }}
+      - name: Save native resolved Swift packages
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            DerivedDataRelease/SourcePackages
+          key: ${{ runner.os }}-swift-packages-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
       - name: Upload native validation evidence
         if: always()
         uses: actions/upload-artifact@v4
