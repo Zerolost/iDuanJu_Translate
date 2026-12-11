@@ -30,12 +30,36 @@ final class MangaTranslationUITests: XCTestCase {
     add(attachment)
   }
 
+  private func dismissPasswordSavePromptIfPresent() {
+    let appButton: XCUIElement = app.buttons["Not Now"].firstMatch
+    if appButton.waitForExistence(timeout: 1) {
+      appButton.tap()
+      return
+    }
+    let appAlertButton: XCUIElement = app.alerts.buttons["Not Now"].firstMatch
+    if appAlertButton.exists {
+      appAlertButton.tap()
+      return
+    }
+    let springboard: XCUIApplication = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    let systemButton: XCUIElement = springboard.buttons["Not Now"].firstMatch
+    if systemButton.waitForExistence(timeout: 3) {
+      systemButton.tap()
+      return
+    }
+    let systemAlertButton: XCUIElement = springboard.alerts.buttons["Not Now"].firstMatch
+    if systemAlertButton.exists {
+      systemAlertButton.tap()
+    }
+  }
+
   func testSettingsExposeExactlyOnePersistentServiceStatus() {
     continueAfterFailure = false
     launchApp()
     openTranslationSettings()
     replaceText(element("translation.settings.apiKey"), with: "offline-status-test")
     tap("translation.settings.save")
+    dismissPasswordSavePromptIfPresent()
     let readerButton: XCUIElement = element("manga.translation")
     XCTAssertTrue(readerButton.waitForExistence(timeout: 10))
     readerButton.press(forDuration: 0.8)
