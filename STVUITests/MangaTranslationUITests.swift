@@ -49,7 +49,7 @@ final class MangaTranslationUITests: XCTestCase {
     let initialFrame: CGRect = status.frame
     screenshot("translation-settings-single-status-top")
     let preview: XCUIElement = element("translation.preview.run")
-    scrollTo(preview, useFirstScrollView: true, limit: 8)
+    reveal(preview, in: "translation.settings.scroll", limit: 16)
     XCTAssertTrue(preview.isHittable)
     XCTAssertEqual(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", statusText)).count, 1)
     XCTAssertEqual(preview.descendants(matching: .activityIndicator).count, 0)

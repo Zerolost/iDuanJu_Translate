@@ -1249,6 +1249,7 @@ struct NovelTranslationSettingsView: View {
         .padding(16)
       }
       .scrollDismissesKeyboard(.interactively)
+      .accessibilityIdentifier("translation.settings.scroll")
       .background(STVTheme.bg.ignoresSafeArea())
       .safeAreaInset(edge: .bottom, spacing: 0) {
         HStack(spacing: 8) {
