@@ -112,6 +112,7 @@ extension Color {
   weak var controller: NovelPagerController?
   weak var scrollView: UIScrollView?
   var version: Int = 0
+  let scrollFrames = NovelFrameCoalescer<Int>()
   private var scrollIdleTask: Task<Void, Never>?
   private var scrollIdleActions: [() -> Void] = []
 
@@ -140,6 +141,7 @@ extension Color {
   }
 
   func cancelIdleActions() {
+    scrollFrames.cancel()
     scrollIdleTask?.cancel()
     scrollIdleTask = nil
     scrollIdleActions.removeAll()
@@ -223,7 +225,9 @@ struct NovelReaderView: View {
     @ObservedObject private var prefs = NovelPrefs.shared
     @ObservedObject private var fonts = NovelFonts.shared
     @ObservedObject private var loader = NovelWebLoader.shared
-    @ObservedObject private var translationStore = NovelTranslationStore.shared
+    private let translationStore = NovelTranslationStore.shared
+    @StateObject private var translationObservation = NovelTranslationReaderObservation()
+    @Environment(\.rootTabActive) private var rootTabActive
     @Environment(\.dismiss) private var dismiss
 
     @State private var paginator: NovelPaginator
@@ -262,6 +266,9 @@ struct NovelReaderView: View {
     @State private var suppressScrollTrackUntil = Date.distantPast
     @State private var lastSavedChapter = -1
     @State private var lastSavedOffset = -1
+    @State private var progressCommitter = NovelProgressCommitter()
+    @State private var visible = false
+    @State private var tocTask: Task<Void, Never>?
     @Namespace private var glassNS
     @Namespace private var toolNS
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -349,14 +356,17 @@ struct NovelReaderView: View {
                 bottomGlass(geo)
             }
             .onAppear {
+                visible = true
                 MusicPlayerEngine.shared.enterImmersive("novelReader")
                 configure(PageBox(geo)); restore()
                 if savedBrightness == nil { savedBrightness = screen?.brightness }
                 brightness = Double(screen?.brightness ?? 0.5)
                 if book.isWeb {
                     loader.prefetch(book, around: ref.chapter)
-                    Task {
+                    tocTask?.cancel()
+                    tocTask = Task {
                         _ = try? await loader.refreshToc(book)
+                        guard !Task.isCancelled, visible else { return }
                         if let updated = store.book(book.id), updated.chapters.count > book.chapters.count {
                             let current: NovelPageRef = ref
                             let style: NovelPageStyle? = paginator.style
@@ -409,6 +419,8 @@ struct NovelReaderView: View {
                     NovelWebDetailView(items: [LegadoSearchItem(name: book.title, author: book.author ?? "", kind: "", intro: "", cover: book.coverURL ?? "", latest: "", bookURL: bookURL, sourceURL: sourceURL, sourceName: LegadoSourceStore.shared.source(sourceURL)?.bookSourceName ?? "当前来源")], onRead: { replacement in
                         showSources = false
                         speaker.stop()
+                        progressCommitter.cancelAndFlush()
+                        paginator.cancelWarming()
                         book = replacement
                         paginator = NovelPaginator(book: replacement)
                         ref = NovelPageRef(chapter: store.progress[replacement.id]?.chapter ?? 0, index: 0)
@@ -455,28 +467,28 @@ struct NovelReaderView: View {
             if book.isWeb { loader.prefetch(book, around: chapter) }
             if translationStore.isEnabled && translationStore.readerEnabled { translationStore.prefetch(book: book, around: chapter) }
         }
-        .compatOnChange(of: translationStore.readerEnabled) { enabled in
+        .compatOnChange(of: translationObservation.readerEnabled) { enabled in
             guard book.chapters.indices.contains(ref.chapter) else { return }
             let chapter: Int = ref.chapter
             let sourceOffset: Int = sourceOffsetInChapter
             activeTranslationText = nil
-            paginator.invalidate(chapter: chapter)
+            paginator.invalidate()
             if !isScrollMode { ref = paginator.refForSourceOffset(chapter: chapter, sourceOffset: sourceOffset) }
             version += 1
             if enabled { translationStore.prefetch(book: book, around: chapter) }
             else { translationStore.cancelPrefetch(book: book) }
         }
-        .compatOnChange(of: translationStore.configurationRevision) { _ in
+        .compatOnChange(of: translationObservation.configurationRevision) { _ in
             guard book.chapters.indices.contains(ref.chapter) else { return }
             let chapter: Int = ref.chapter
             let sourceOffset: Int = sourceOffsetInChapter
             activeTranslationText = nil
-            paginator.invalidate(chapter: chapter)
+            paginator.invalidate()
             if !isScrollMode { ref = paginator.refForSourceOffset(chapter: chapter, sourceOffset: sourceOffset) }
             version += 1
             if translationStore.readerEnabled { translationStore.prefetch(book: book, around: chapter) }
         }
-        .compatOnChange(of: translationStore.lastCacheEvent) { event in
+        .compatOnChange(of: translationObservation.lastCacheEvent) { event in
             guard let event, event.bookKey == NovelStore.canonicalKey(for: book), book.chapters.indices.contains(event.chapter) else { return }
             if event.chapter == ref.chapter {
                 let chapter = event.chapter
@@ -515,7 +527,29 @@ struct NovelReaderView: View {
                 else { refresh() }
             }
         }
+        .compatOnChange(of: rootTabActive) { active in
+            guard visible else { return }
+            if active {
+                paginator.warm(ref.chapter + 1)
+                paginator.warm(ref.chapter - 1)
+                if book.isWeb { loader.prefetch(book, around: ref.chapter) }
+                if translationObservation.readerEnabled && translationObservation.isEnabled {
+                    translationStore.prefetch(book: book, around: ref.chapter)
+                }
+            } else {
+                paginator.cancelWarming()
+                relayoutTask?.cancel()
+                tocTask?.cancel()
+                loader.cancelPrefetch(book)
+                translationStore.cancelPrefetch(book: book)
+                progressCommitter.flush(force: true)
+            }
+        }
         .onDisappear {
+            visible = false
+            progressCommitter.cancelAndFlush()
+            tocTask?.cancel()
+            paginator.cancelWarming()
             MusicPlayerEngine.shared.leaveImmersive("novelReader")
             handle.cancelIdleActions()
             relayoutTask?.cancel()
@@ -528,16 +562,18 @@ struct NovelReaderView: View {
         .task {
             // WeRead shows the hint briefly when a book opens.
             try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.6)) { hint = false }
         }
-        .task(id: "\(book.id)-\(ref.chapter)-\(translationStore.configurationRevision)-\(translationStore.readerEnabled)") {
-          guard translationStore.readerEnabled, translationStore.isEnabled, book.chapters.indices.contains(ref.chapter) else { return }
+        .task(id: "\(book.id)-\(ref.chapter)-\(translationObservation.configurationRevision)-\(translationObservation.readerEnabled)-\(rootTabActive)") {
+          guard rootTabActive, visible, translationObservation.readerEnabled, translationObservation.isEnabled,
+                book.chapters.indices.contains(ref.chapter) else { return }
           translationStore.prefetch(book: book, around: ref.chapter)
         }
-        .task(id: autoTurn) {
-            while autoTurn, !Task.isCancelled {
+        .task(id: "\(autoTurn)-\(rootTabActive)-\(visible)") {
+            while autoTurn, rootTabActive, visible, !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
-                if autoTurn, !menu { handle.controller?.turn(+1) }
+                if !Task.isCancelled, autoTurn, !menu { handle.controller?.turn(+1) }
             }
         }
     }
@@ -729,10 +765,11 @@ struct NovelReaderView: View {
     }
 
     private func trackScroll(_ i: Int, _ f: CGRect) {
-        guard Date() >= suppressScrollTrackUntil, f.minY <= 40, f.maxY > 40, f.height > 0 else { return }
-        let r = NovelPageRef(chapter: i, index: 0)
-        if r.chapter != ref.chapter {
-            ref = r
+        guard visible, rootTabActive, Date() >= suppressScrollTrackUntil,
+              f.minY <= 40, f.maxY > 40, f.height > 0 else { return }
+        handle.scrollFrames.submit(i) { chapter in
+            guard visible, rootTabActive, Date() >= suppressScrollTrackUntil, chapter != ref.chapter else { return }
+            ref = NovelPageRef(chapter: chapter, index: 0)
             save()
         }
     }
@@ -1622,7 +1659,11 @@ struct NovelReaderView: View {
         if !force, lastSavedChapter == ref.chapter, abs(lastSavedOffset - off) < 200 { return }
         lastSavedChapter = ref.chapter
         lastSavedOffset = off
-        store.record(book, chapter: ref.chapter, offset: off, forceSync: force)
+        let update: NovelProgressUpdate = NovelProgressUpdate(chapter: ref.chapter, offset: off)
+        let readingBook: NovelBook = book
+        progressCommitter.submit(update, force: force) { (latest: NovelProgressUpdate, forced: Bool) in
+            store.record(readingBook, chapter: latest.chapter, offset: latest.offset, forceSync: forced)
+        }
     }
 }
 

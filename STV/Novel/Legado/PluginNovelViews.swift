@@ -7,6 +7,7 @@ import AVFoundation
 /// `JSNovelProvider` and books enter the shelf as `plugin:<pluginId>` so the reader, the App-private
 /// chapter cache and the cloud-bookshelf merge keep working unchanged.
 struct PluginNovelBrowseView: View {
+  @StateObject private var metadataTranslation: NovelMetadataTranslationPageModel = NovelMetadataTranslationPageModel()
     @Environment(\.dismiss) private var dismiss
     @State private var plugins: [InstalledPlugin] = []
     @State private var pluginID = ""
@@ -67,7 +68,7 @@ struct PluginNovelBrowseView: View {
             .toolbar(.hidden, for: .navigationBar)
             .overlay(alignment: .bottomTrailing) {
                 if !items.isEmpty {
-                    NovelMetadataTranslationPageButton(entries: pageMetadata)
+                    NovelMetadataTranslationPageButton(entries: pageMetadata, model: metadataTranslation)
                         .padding(.trailing, 18).padding(.bottom, 24)
                 }
             }
@@ -361,9 +362,9 @@ struct PluginNovelBrowseView: View {
             WebCover(url: item.cover, title: item.title, author: item.author, corner: 8)
                 .frame(width: 62, height: 88)
             VStack(alignment: .leading, spacing: 5) {
-                NovelMetadataTranslationText(entry: metadataEntry(item), field: .title).dsFont(15.5, .semibold).foregroundStyle(STVTheme.text).lineLimit(2)
+                NovelMetadataTranslationText(entry: metadataEntry(item), field: .title, model: metadataTranslation).dsFont(15.5, .semibold).foregroundStyle(STVTheme.text).lineLimit(2)
                 if !item.desc.isEmpty {
-                    NovelMetadataTranslationText(entry: metadataEntry(item), field: .intro)
+                    NovelMetadataTranslationText(entry: metadataEntry(item), field: .intro, model: metadataTranslation)
                         .font(.system(size: 12)).foregroundStyle(STVTheme.secondary).lineLimit(2)
                 }
                 if !item.author.isEmpty {

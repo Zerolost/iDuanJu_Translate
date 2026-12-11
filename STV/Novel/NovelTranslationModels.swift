@@ -9,7 +9,9 @@ struct NovelTranslationModelManagerView: View {
   @State private var selectedCatalogIDs: Set<String> = []
   @State private var manualModelID = ""
   @FocusState private var manualModelFocused: Bool
-  @State private var fetching = false
+  @State private var fetching: Bool = false
+  @State private var catalogTask: Task<Void, Never>?
+  @State private var catalogGeneration: UUID = UUID()
   @State private var catalogMessage: String?
   @State private var editingModel: NovelTranslationModelProfile?
 
@@ -30,18 +32,18 @@ struct NovelTranslationModelManagerView: View {
 
           section("从服务商添加") {
             Button {
-              Task { await fetchCatalog() }
+              catalogTask = Task { await fetchCatalog() }
             } label: {
               HStack(spacing: 9) {
-                if fetching { ProgressView().tint(STVTheme.accent) }
-                else { Image(systemName: "arrow.down.circle.fill").foregroundStyle(STVTheme.accent) }
-                Text(fetching ? "正在获取模型列表…" : "获取上游模型列表")
+                Image(systemName: "arrow.down.circle.fill").foregroundStyle(STVTheme.accent)
+                Text("获取上游模型列表")
                 Spacer()
                 Image(systemName: "arrow.clockwise").foregroundStyle(STVTheme.secondary)
               }
               .font(.system(size: 14, weight: .semibold))
               .contentShape(Rectangle())
             }
+            .translationProgressRing(progress: nil, inset: 1, isActive: fetching, shape: .roundedRectangle(10))
             .buttonStyle(.plain)
             .disabled(fetching)
             .accessibilityIdentifier("translation.models.fetch")
@@ -114,6 +116,12 @@ struct NovelTranslationModelManagerView: View {
       .scrollDismissesKeyboard(.interactively)
       .accessibilityIdentifier("translation.models.scroll")
       .background(STVTheme.bg.ignoresSafeArea())
+      .onDisappear {
+        catalogTask?.cancel()
+        catalogTask = nil
+        catalogGeneration = UUID()
+        fetching = false
+      }
       .navigationTitle("模型列表")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -197,19 +205,31 @@ struct NovelTranslationModelManagerView: View {
 
   @MainActor
   private func fetchCatalog() async {
+    guard !fetching else { return }
+    let token: UUID = UUID()
+    catalogGeneration = token
     fetching = true
     catalogMessage = nil
+    defer {
+      if catalogGeneration == token {
+        fetching = false
+        catalogTask = nil
+      }
+    }
     do {
       let fetched: [NovelTranslationModelCatalogEntry] = try await NovelTranslationClient(config: configuration, key: key, authorizationHeader: authorizationHeader).models()
+      try Task.checkCancellation()
+      guard catalogGeneration == token else { return }
       catalog = fetched.filter { entry in !configuration.models.contains(where: { $0.modelID == entry.modelID }) }
       selectedCatalogIDs = Set(catalog.map(\.modelID))
       if catalog.isEmpty {
         catalogMessage = fetched.isEmpty ? "接口成功，但没有返回模型 ID。" : "上游返回的模型都已添加。"
       }
+    } catch is CancellationError {
     } catch {
+      guard catalogGeneration == token else { return }
       catalogMessage = "获取失败：\(error.localizedDescription)"
     }
-    fetching = false
   }
 
   private func filterAddedCatalogModels() {
@@ -283,8 +303,10 @@ struct NovelTranslationModelDetailView: View {
   @State private var supportsVideoInput: Bool
   @State private var supportsImageOutput: Bool
   @State private var supportsAudioOutput: Bool
-  @State private var testing = false
+  @State private var testing: Bool = false
   @State private var quickTestProgress: Double?
+  @State private var quickTestTask: Task<Void, Never>?
+  @State private var quickTestGeneration: UUID = UUID()
   @State private var quickTestResult: NovelTranslationQuickTestResult?
   @State private var quickTestError: String?
 
@@ -412,12 +434,11 @@ struct NovelTranslationModelDetailView: View {
           }
 
           Button {
-            Task { await quickTest() }
+            quickTestTask = Task { await quickTest() }
           } label: {
             HStack(spacing: 9) {
-              if testing { ProgressView().tint(.blue) }
-              else { Image(systemName: "bolt.badge.clock.fill") }
-              Text(testing ? "正在测试…" : "快速测试")
+              Image(systemName: "bolt.badge.clock.fill")
+              Text("快速测试")
               Spacer()
             }
             .font(.system(size: 14, weight: .semibold)).foregroundStyle(.blue)
@@ -425,7 +446,7 @@ struct NovelTranslationModelDetailView: View {
             .liquidGlass(corner: 22, tone: .panel)
           }
           .buttonStyle(PressScale(scale: 0.99))
-          .translationProgressRing(progress: quickTestProgress, inset: 2)
+          .translationProgressRing(progress: quickTestProgress, inset: 2, isActive: testing, shape: .roundedRectangle(22))
           .disabled(testing || modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           .accessibilityIdentifier("translation.modelDetail.quickTest")
           Text("验证翻译、指令遵循及可测试模态，可能向所选服务发送多条小请求。未验证的能力会单独标明。")
@@ -474,6 +495,13 @@ struct NovelTranslationModelDetailView: View {
       }
       .background(STVTheme.bg.ignoresSafeArea())
       .accessibilityIdentifier("translation.modelDetail.scroll")
+      .onDisappear {
+        quickTestTask?.cancel()
+        quickTestTask = nil
+        quickTestGeneration = UUID()
+        testing = false
+        quickTestProgress = nil
+      }
       .navigationTitle("模型详情")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -533,9 +561,18 @@ struct NovelTranslationModelDetailView: View {
 
   @MainActor
   private func quickTest() async {
+    guard !testing else { return }
+    let token: UUID = UUID()
+    quickTestGeneration = token
     testing = true
-    quickTestProgress = 0
-    defer { testing = false; quickTestProgress = nil }
+    quickTestProgress = nil
+    defer {
+      if quickTestGeneration == token {
+        testing = false
+        quickTestProgress = nil
+        quickTestTask = nil
+      }
+    }
     quickTestResult = nil
     quickTestError = nil
     var testProfile: NovelTranslationModelProfile = makeProfile()
@@ -545,14 +582,18 @@ struct NovelTranslationModelDetailView: View {
     testConfiguration.model = testProfile.modelID
     testConfiguration.normalizeModels()
     do {
-      quickTestResult = try await NovelTranslationClient(config: testConfiguration, key: key, authorizationHeader: authorizationHeader).quickTest(progress: { completed, total in
+      let result: NovelTranslationQuickTestResult = try await NovelTranslationClient(config: testConfiguration, key: key, authorizationHeader: authorizationHeader).quickTest(progress: { (completed: Int, total: Int) -> Void in
         Task { @MainActor in
-          guard testing else { return }
-          quickTestProgress = max(quickTestProgress ?? 0, Double(completed) / Double(max(1, total)))
+          guard testing, quickTestGeneration == token, total > 0 else { return }
+          quickTestProgress = max(quickTestProgress ?? 0, min(1, max(0, Double(completed) / Double(total))))
         }
       })
+      try Task.checkCancellation()
+      guard quickTestGeneration == token else { return }
+      quickTestResult = result
     } catch is CancellationError {
     } catch {
+      guard quickTestGeneration == token else { return }
       quickTestError = "测试失败：\(error.localizedDescription)"
     }
   }

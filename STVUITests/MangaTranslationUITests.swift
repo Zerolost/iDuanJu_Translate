@@ -30,6 +30,62 @@ final class MangaTranslationUITests: XCTestCase {
     add(attachment)
   }
 
+  func testSettingsExposeExactlyOnePersistentServiceStatus() {
+    continueAfterFailure = false
+    launchApp()
+    openTranslationSettings()
+    replaceText(element("translation.settings.apiKey"), with: "offline-status-test")
+    tap("translation.settings.save")
+    let readerButton: XCUIElement = element("manga.translation")
+    XCTAssertTrue(readerButton.waitForExistence(timeout: 10))
+    readerButton.press(forDuration: 0.8)
+    let status: XCUIElement = element("translation.settings.statusText")
+    XCTAssertTrue(status.waitForExistence(timeout: 10))
+    XCTAssertEqual(app.staticTexts.matching(identifier: "translation.settings.statusText").count, 1)
+    let statusText: String = status.label
+    XCTAssertFalse(statusText.isEmpty)
+    XCTAssertEqual(statusText, "服务已连接")
+    XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", statusText)).count, 1)
+    let initialFrame: CGRect = element("translation.settings.statusBar").frame
+    screenshot("translation-settings-single-status-top")
+    let preview: XCUIElement = element("translation.preview.run")
+    scrollTo(preview, useFirstScrollView: true, limit: 8)
+    XCTAssertTrue(preview.isHittable)
+    XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", statusText)).count, 1)
+    XCTAssertEqual(preview.descendants(matching: .activityIndicator).count, 0)
+    let finalFrame: CGRect = element("translation.settings.statusBar").frame
+    XCTAssertEqual(initialFrame.minY, finalFrame.minY, accuracy: 1)
+    XCTAssertEqual(initialFrame.height, finalFrame.height, accuracy: 1)
+    screenshot("translation-settings-single-status-preview")
+  }
+
+  func testMangaAllPagesSettingStaysDraftUntilExplicitSave() {
+    continueAfterFailure = false
+    launchApp()
+    openTranslationSettings()
+    let toggle: XCUIElement = app.switches["translation.settings.mangaAllPages"].firstMatch
+    XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+    scrollTo(toggle, useFirstScrollView: true, limit: 8)
+    XCTAssertEqual(toggle.value as? String, "0")
+    toggle.tap()
+    XCTAssertEqual(toggle.value as? String, "1")
+    tap("translation.settings.close")
+    let readerButton: XCUIElement = element("manga.translation")
+    XCTAssertTrue(readerButton.waitForExistence(timeout: 10))
+    readerButton.press(forDuration: 0.8)
+    XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+    scrollTo(toggle, useFirstScrollView: true, limit: 8)
+    XCTAssertEqual(toggle.value as? String, "0")
+    toggle.tap()
+    tap("translation.settings.save")
+    XCTAssertTrue(readerButton.waitForExistence(timeout: 10))
+    readerButton.press(forDuration: 0.8)
+    XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+    scrollTo(toggle, useFirstScrollView: true, limit: 8)
+    XCTAssertEqual(toggle.value as? String, "1")
+    screenshot("translation-settings-manga-all-pages-saved")
+  }
+
   func testVerticalScrollRoundTripAndChromeVisibility() {
     continueAfterFailure = false
     launchApp()

@@ -119,6 +119,77 @@ final class NovelMetadataPipelineTests: XCTestCase {
     XCTAssertEqual(sent.filter { $0 == b.title }.count, 1)
   }
 
+  func testCancellingOnePageKeepsOtherPageAndSharedRequestAlive() async throws {
+    let gate: MetadataPipelineGate = MetadataPipelineGate()
+    let fixture: (pipeline: NovelMetadataTranslationPipeline, snapshot: NovelMetadataTranslationModel.Snapshot, root: URL) = makeFixture(gate)
+    let first: NovelMetadataTranslationPageModel = makePageModel(fixture)
+    let second: NovelMetadataTranslationPageModel = makePageModel(fixture)
+    let value: NovelMetadataTranslationEntry = entry("shared-page")
+    first.translate([value, value])
+    try await waitUntil { await gate.callCount == 1 }
+    XCTAssertTrue(first.isTranslating)
+    XCTAssertFalse(second.isTranslating)
+    XCTAssertNil(second.currentProgress)
+    XCTAssertEqual(second.totalItemCount, 0)
+    second.translate([value])
+    try await waitUntil { second.currentProgress != nil }
+    XCTAssertEqual(first.totalItemCount, 1)
+    XCTAssertEqual(second.totalItemCount, 1)
+    first.cancel()
+    XCTAssertFalse(first.isTranslating)
+    XCTAssertNil(first.currentProgress)
+    XCTAssertTrue(second.isTranslating)
+    await gate.open()
+    try await waitUntil { !second.isTranslating }
+    XCTAssertEqual(second.translatedTitle(for: value), "T(shared-page)")
+    XCTAssertTrue(first.translations.isEmpty)
+    XCTAssertEqual(second.completedItemCount, 1)
+    let calls: Int = await gate.callCount
+    let cancellations: Int = await gate.cancellationCount
+    XCTAssertEqual(calls, 1)
+    XCTAssertEqual(cancellations, 0)
+    XCTAssertEqual(cacheFiles(fixture.root).count, 1)
+  }
+
+  func testPageProgressAndVisibilityAreIndependentWithSharedCache() async throws {
+    let gate: MetadataPipelineGate = MetadataPipelineGate()
+    let fixture: (pipeline: NovelMetadataTranslationPipeline, snapshot: NovelMetadataTranslationModel.Snapshot, root: URL) = makeFixture(gate)
+    let first: NovelMetadataTranslationPageModel = makePageModel(fixture)
+    let second: NovelMetadataTranslationPageModel = makePageModel(fixture)
+    let a: NovelMetadataTranslationEntry = entry("page-a")
+    let b: NovelMetadataTranslationEntry = entry("page-b")
+    first.translate([a])
+    try await waitUntil { await gate.callCount == 1 }
+    second.translate([b])
+    try await waitUntil { await gate.callCount == 2 }
+    try await waitUntil { first.currentProgress == 0 && second.currentProgress == 0 }
+    await gate.report(call: 1, completed: 1, total: 2)
+    try await waitUntil { first.currentProgress == 0.5 }
+    XCTAssertEqual(second.currentProgress, 0)
+    XCTAssertEqual(first.completedItemCount, 0)
+    XCTAssertEqual(second.completedItemCount, 0)
+    await gate.open()
+    try await waitUntil { !first.isTranslating && !second.isTranslating }
+    XCTAssertEqual(first.translatedTitle(for: a), "T(page-a)")
+    XCTAssertNil(first.translatedTitle(for: b))
+    XCTAssertEqual(second.translatedTitle(for: b), "T(page-b)")
+    first.translateOrToggle([a])
+    XCTAssertFalse(first.isShowingTranslation)
+    XCTAssertTrue(second.isShowingTranslation)
+    let third: NovelMetadataTranslationPageModel = makePageModel(fixture)
+    third.translate([b, a])
+    try await waitUntil { !third.isTranslating }
+    XCTAssertEqual(third.completedItemCount, 2)
+    XCTAssertEqual(third.totalItemCount, 2)
+    let calls: Int = await gate.callCount
+    XCTAssertEqual(calls, 2)
+  }
+
+  private func makePageModel(_ fixture: (pipeline: NovelMetadataTranslationPipeline, snapshot: NovelMetadataTranslationModel.Snapshot, root: URL)) -> NovelMetadataTranslationPageModel {
+    let snapshot: NovelMetadataTranslationModel.Snapshot = NovelMetadataTranslationModel.Snapshot(configuration: fixture.snapshot.configuration, key: "offline-test", authorizationHeader: "", revision: fixture.snapshot.revision, credentialFingerprint: fixture.snapshot.credentialFingerprint, cacheScope: fixture.snapshot.cacheScope)
+    return NovelMetadataTranslationPageModel(pipeline: fixture.pipeline, snapshotProvider: { snapshot })
+  }
+
   private func makeFixture(_ gate: MetadataPipelineGate) -> (pipeline: NovelMetadataTranslationPipeline, snapshot: NovelMetadataTranslationModel.Snapshot, root: URL) {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("metadata-pipeline-\(UUID().uuidString)", isDirectory: true)
     let configuration = NovelTranslationConfiguration(endpoint: "https://unused.invalid/v1", model: "offline-test")
@@ -164,6 +235,7 @@ private actor MetadataPipelineGate {
   private var cancellations = 0
   private var pending: [Int: CheckedContinuation<Void, Error>] = [:]
   private var cancelledCalls: Set<Int> = []
+  private var reporters: [Int: NovelTranslationProgress] = [:]
 
   init(failFirst: Bool = false, ignoreCancellation: Bool = false) {
     self.failFirst = failFirst
@@ -173,6 +245,7 @@ private actor MetadataPipelineGate {
   func translate(_ lines: [String], progress: NovelTranslationProgress?) async throws -> [String] {
     calls.append(lines)
     let call = calls.count
+    reporters[call] = progress
     progress?(0, max(1, lines.count))
     try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -191,6 +264,10 @@ private actor MetadataPipelineGate {
     if failFirst && call == 1 { throw MetadataPipelineFailure.expected }
     progress?(lines.count, max(1, lines.count))
     return lines.map { "T(" + $0 + ")" }
+  }
+
+  func report(call: Int, completed: Int, total: Int) {
+    reporters[call]?(completed, total)
   }
 
   func open() {

@@ -7,6 +7,12 @@ final class NovelTranslationModelTests: XCTestCase {
     let legacy: NovelTranslationConfiguration = try JSONDecoder().decode(NovelTranslationConfiguration.self, from: legacyData)
     XCTAssertEqual(legacy.models.map(\.modelID), ["legacy-model"])
     XCTAssertEqual(legacy.activeModelProfile?.modelID, "legacy-model")
+    XCTAssertFalse(legacy.mangaTranslateAllPages)
+    var enabled: NovelTranslationConfiguration = legacy
+    enabled.mangaTranslateAllPages = true
+    let persisted: Data = try JSONEncoder().encode(enabled)
+    let restored: NovelTranslationConfiguration = try JSONDecoder().decode(NovelTranslationConfiguration.self, from: persisted)
+    XCTAssertTrue(restored.mangaTranslateAllPages)
 
     let emptyData: Data = Data(#"{"model":"stale-model","models":[]}"#.utf8)
     let empty: NovelTranslationConfiguration = try JSONDecoder().decode(NovelTranslationConfiguration.self, from: emptyData)

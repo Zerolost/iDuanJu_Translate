@@ -44,6 +44,10 @@ final class NovelPaginator {
     private(set) var style: NovelPageStyle?
     private var cache: [Int: (text: NSAttributedString, pages: [NSRange], placeholder: Bool)] = [:]
     private var scrollCache: [Int: (text: NSAttributedString, placeholder: Bool)] = [:]
+    private var sourceTextCache = NovelChapterCache<String>(capacity: 4)
+    private var displayTextCache = NovelChapterCache<String>(capacity: 4)
+    private var warmTasks: [Int: Task<Void, Never>] = [:]
+    private var warmLayoutTasks: [Int: Task<(NSAttributedString, [NSRange])?, Never>] = [:]
     private let store = NovelStore.shared
     private let translationStore = NovelTranslationStore.shared
 
@@ -58,8 +62,7 @@ final class NovelPaginator {
         cache = [:]
         scrollCache = [:]
         generation += 1
-        warming.removeAll()
-        warmTickets.removeAll()
+        cancelWarming()
         return true
     }
 
@@ -67,17 +70,54 @@ final class NovelPaginator {
     private var warming: Set<Int> = []
     private var warmTickets: [Int: UUID] = [:]
 
+    var cachedLayoutChapters: Set<Int> { Set(cache.keys) }
+    var cachedSourceChapters: Set<Int> { Set(sourceTextCache.values.keys) }
+
+    private func sourceText(_ chapter: Int) -> String {
+        if let cached = sourceTextCache.value(for: chapter) { return cached }
+        let original = store.chapterText(book, chapter)
+        sourceTextCache.insert(original, for: chapter, around: chapter)
+        return original
+    }
+
     private func displayText(_ chapter: Int, _ original: String) -> String {
-        translationStore.cachedText(book: book, chapter: chapter, original: original) ?? original
+        if let cached = displayTextCache.value(for: chapter) { return cached }
+        let displayed = translationStore.cachedText(book: book, chapter: chapter, original: original) ?? original
+        displayTextCache.insert(displayed, for: chapter, around: chapter)
+        return displayed
+    }
+
+    func cancelWarming() {
+        for task in warmTasks.values { task.cancel() }
+        for task in warmLayoutTasks.values { task.cancel() }
+        warmTasks.removeAll()
+        warmLayoutTasks.removeAll()
+        warming.removeAll()
+        warmTickets.removeAll()
+    }
+
+    func cancelIdleWarm(_ chapter: Int) {
+        warmTasks.removeValue(forKey: chapter)?.cancel()
+        warmLayoutTasks.removeValue(forKey: chapter)?.cancel()
+        warmTickets[chapter] = nil
+        warming.remove(chapter)
+    }
+
+    private func finishWarm(_ chapter: Int, ticket: UUID) {
+        guard warmTickets[chapter] == ticket else { return }
+        warmTickets[chapter] = nil
+        warming.remove(chapter)
+        warmTasks[chapter] = nil
+        warmLayoutTasks[chapter] = nil
     }
 
     func displayOffset(chapter: Int, sourceOffset: Int) -> Int {
-        let original: String = store.chapterText(book, chapter)
+        let original: String = sourceText(chapter)
         return translationStore.displayOffset(book: book, chapter: chapter, original: original, sourceOffset: sourceOffset)
     }
 
     func sourceOffset(chapter: Int, displayOffset: Int) -> Int {
-        let original: String = store.chapterText(book, chapter)
+        let original: String = sourceText(chapter)
         return translationStore.originalOffset(book: book, chapter: chapter, original: original, displayOffset: displayOffset)
     }
 
@@ -85,39 +125,52 @@ final class NovelPaginator {
         ref(chapter: chapter, offset: displayOffset(chapter: chapter, sourceOffset: sourceOffset))
     }
 
-    /// Lays a neighbouring chapter out in the background. Paginating a whole chapter on the main thread was the hitch at every
-    /// chapter boundary.
     func warm(_ i: Int) {
-        guard let s = style, book.chapters.indices.contains(i), cache[i]?.placeholder != false, !warming.contains(i) else { return }
-        let title = book.chapters[i].title
-        let original = store.chapterText(book, i)
-        let raw = displayText(i, original)
-        guard !raw.isEmpty else { return }   // 书源 chapter still to be fetched: the loader announces it
-        let font = NovelFonts.font(s.fontID, size: s.fontSize), bold = NovelFonts.font(s.fontID, size: s.fontSize * 1.3, bold: true)
-        let token = generation
-        let ticket = UUID()
+        guard let s = style, book.chapters.indices.contains(i), cache[i]?.placeholder != false,
+              !warming.contains(i), warming.count < 2 else { return }
+        let original: String = sourceText(i)
+        let raw: String = displayText(i, original)
+        guard !raw.isEmpty else { return }
+        let title: String = book.chapters[i].title
+        let font: UIFont = NovelFonts.font(s.fontID, size: s.fontSize)
+        let bold: UIFont = NovelFonts.font(s.fontID, size: s.fontSize * 1.3, bold: true)
+        let token: Int = generation
+        let ticket: UUID = UUID()
         warmTickets[i] = ticket
         warming.insert(i)
-        Task { [weak self] in
-            let out = await Task.detached(priority: .userInitiated) { () -> (NSAttributedString, [NSRange]) in
-                let a = NovelLayout.attributed(raw, title: title, size: s.fontSize, lineSpacing: s.lineSpacing, indent: s.indent, font: font, bold: bold, color: s.text)
-                return (a, NovelLayout.paginate(a, size: s.size))
-            }.value
-            guard let self else { return }
-            guard self.warmTickets[i] == ticket else { return }
-            self.warmTickets[i] = nil
-            self.warming.remove(i)
-            if token == self.generation, self.cache[i]?.placeholder != false { self.cache[i] = (out.0, out.1, false) }
+        let layoutTask: Task<(NSAttributedString, [NSRange])?, Never> = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return nil }
+            let attributed: NSAttributedString = NovelLayout.attributed(raw, title: title, size: s.fontSize,
+                lineSpacing: s.lineSpacing, indent: s.indent, font: font, bold: bold, color: s.text)
+            guard !Task.isCancelled else { return nil }
+            return (attributed, NovelLayout.paginate(attributed, size: s.size))
         }
+        warmLayoutTasks[i] = layoutTask
+        let task: Task<Void, Never> = Task { [weak self] in
+            let output: (NSAttributedString, [NSRange])? = await withTaskCancellationHandler {
+                await layoutTask.value
+            } onCancel: {
+                layoutTask.cancel()
+            }
+            guard let self, !Task.isCancelled, let output else { return }
+            guard self.warmTickets[i] == ticket else { return }
+            self.finishWarm(i, ticket: ticket)
+            if token == self.generation, self.cache[i]?.placeholder != false {
+                if self.cache.count >= 6 { self.cache = self.cache.filter { abs($0.key - i) <= 2 } }
+                self.cache[i] = (output.0, output.1, false)
+            }
+        }
+        warmTasks[i] = task
     }
 
     /// Lightweight attributed text for scroll mode (never runs TextKit multi-page pagination or triggers network inside view body).
     func scrollChapter(_ i: Int, triggerLoad: Bool = false) -> NSAttributedString {
-        if let c = scrollCache[i], (!c.placeholder || !store.isCached(book, i)) { return c.text }
-        if let c = cache[i], (!c.placeholder || !store.isCached(book, i)) { return c.text }
+        if let c = scrollCache[i] { return c.text }
+        if let c = cache[i] { return c.text }
         guard let s = style, book.chapters.indices.contains(i) else { return NSAttributedString() }
+        cancelIdleWarm(i)
         let title = book.chapters[i].title
-        let original = store.chapterText(book, i)
+        let original = sourceText(i)
         var raw = displayText(i, original)
         var isPlaceholder = false
         if book.isWeb && raw.isEmpty {
@@ -138,15 +191,19 @@ final class NovelPaginator {
         guard book.isWeb, book.chapters.indices.contains(i) else { return false }
         if let c = scrollCache[i], !c.placeholder { return c.text.string.range(of: "<img", options: .caseInsensitive) != nil }
         if let c = cache[i], !c.placeholder { return c.text.string.range(of: "<img", options: .caseInsensitive) != nil }
+        if let original = sourceTextCache.value(for: i) {
+            return original.range(of: "<img", options: .caseInsensitive) != nil
+        }
         guard store.isCached(book, i) else { return false }
-        return store.chapterText(book, i).range(of: "<img", options: .caseInsensitive) != nil
+        return sourceText(i).range(of: "<img", options: .caseInsensitive) != nil
     }
 
     func chapter(_ i: Int) -> (text: NSAttributedString, pages: [NSRange]) {
-        if let c = cache[i], (!c.placeholder || !store.isCached(book, i)) { return (c.text, c.pages) }
+        if let c = cache[i] { return (c.text, c.pages) }
         guard let s = style, book.chapters.indices.contains(i) else { return (NSAttributedString(), [NSRange(location: 0, length: 0)]) }
+        cancelIdleWarm(i)
         let title = book.chapters[i].title
-        let original = store.chapterText(book, i)
+        let original = sourceText(i)
         var raw = displayText(i, original)
         var isPlaceholder = false
         if book.isWeb && raw.isEmpty {
@@ -169,14 +226,19 @@ final class NovelPaginator {
         if let i {
             cache.removeValue(forKey: i)
             scrollCache.removeValue(forKey: i)
+            sourceTextCache.removeValue(for: i)
+            displayTextCache.removeValue(for: i)
+            warmTasks.removeValue(forKey: i)?.cancel()
+            warmLayoutTasks.removeValue(forKey: i)?.cancel()
             warming.remove(i)
             warmTickets[i] = nil
         } else {
             cache = [:]
             scrollCache = [:]
-            warming.removeAll()
-            warmTickets.removeAll()
+            sourceTextCache.removeAll()
+            displayTextCache.removeAll()
             generation += 1
+            cancelWarming()
         }
     }
 

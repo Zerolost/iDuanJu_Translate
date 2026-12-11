@@ -3,6 +3,7 @@ import SwiftUI
 /// Unified STVTheme novel rankings: compact source header, 2-tier horizontal board/category tabs (no cramped rail),
 /// 0-card Top 3 visual podium + full-width open hairline list.
 struct NovelExploreView: View {
+  @StateObject private var metadataTranslation: NovelMetadataTranslationPageModel = NovelMetadataTranslationPageModel()
     @Environment(\.dismiss) private var dismiss
     @AppStorage("novel.rank.source") private var sourceID = ""
     @State private var categories: [LegadoClient.ExploreCategory] = []
@@ -153,7 +154,7 @@ struct NovelExploreView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 HStack {
                     Spacer(minLength: 0)
-                    NovelMetadataTranslationPageButton(entries: pageMetadata)
+                    NovelMetadataTranslationPageButton(entries: pageMetadata, model: metadataTranslation)
                 }
                 .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 10)
                 .background {
@@ -356,7 +357,7 @@ struct NovelExploreView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         WebCover(url: item.cover, title: item.name, author: item.author, corner: 9, rank: index + 1)
                             .aspectRatio(0.71, contentMode: .fit)
-                        NovelMetadataTranslationText(entry: metadataEntry(item), field: .title)
+                        NovelMetadataTranslationText(entry: metadataEntry(item), field: .title, model: metadataTranslation)
                             .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(STVTheme.text)
                             .lineLimit(1)
@@ -403,7 +404,7 @@ struct NovelExploreView: View {
                     .frame(width: 56, height: 79)
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 8) {
-                        NovelMetadataTranslationText(entry: metadataEntry(item), field: .title)
+                        NovelMetadataTranslationText(entry: metadataEntry(item), field: .title, model: metadataTranslation)
                             .font(.system(size: 15.5, weight: .bold))
                             .foregroundStyle(STVTheme.text)
                             .lineLimit(1)
@@ -413,7 +414,7 @@ struct NovelExploreView: View {
                         }
                     }
                     if !intro.isEmpty {
-                        NovelMetadataTranslationText(entry: metadataEntry(item), field: .intro)
+                        NovelMetadataTranslationText(entry: metadataEntry(item), field: .intro, model: metadataTranslation)
                             .font(.system(size: 12))
                             .foregroundStyle(STVTheme.secondary)
                             .lineLimit(1)

@@ -222,8 +222,9 @@ struct NovelTranslationConfiguration: Codable, Equatable {
   var prefetchCount: Int
   var userAgent: String
   var thinkingLevel: String
+  var mangaTranslateAllPages: Bool
 
-  init(providerName: String = "OpenAI", endpoint: String = "https://api.openai.com/v1", model: String = "gpt-4o-mini", apiFormat: String = "openai", openAIRequestFormat: String = "completions", models: [NovelTranslationModelProfile]? = nil, preset: String = "保留人物语气和情绪，译文读起来像自然的中文小说。", prompt: String = "", source: String = "自动识别", target: String = "简体中文", prefetchCount: Int = 3, userAgent: String = "Mozilla/5.0", thinkingLevel: String = "off") {
+  init(providerName: String = "OpenAI", endpoint: String = "https://api.openai.com/v1", model: String = "gpt-4o-mini", apiFormat: String = "openai", openAIRequestFormat: String = "completions", models: [NovelTranslationModelProfile]? = nil, preset: String = "保留人物语气和情绪，译文读起来像自然的中文小说。", prompt: String = "", source: String = "自动识别", target: String = "简体中文", prefetchCount: Int = 3, userAgent: String = "Mozilla/5.0", thinkingLevel: String = "off", mangaTranslateAllPages: Bool = false) {
     let normalizedProviderName: String = providerName.trimmingCharacters(in: .whitespacesAndNewlines)
     self.providerName = normalizedProviderName.isEmpty ? "OpenAI" : normalizedProviderName
     self.endpoint = endpoint
@@ -238,11 +239,12 @@ struct NovelTranslationConfiguration: Codable, Equatable {
     self.prefetchCount = min(3, max(0, prefetchCount))
     self.userAgent = userAgent
     self.thinkingLevel = thinkingLevel
+    self.mangaTranslateAllPages = mangaTranslateAllPages
     normalizeModels()
   }
 
   private enum CodingKeys: String, CodingKey {
-    case providerName, endpoint, model, apiFormat, openAIRequestFormat, models, preset, prompt, source, target, prefetchCount, userAgent, thinkingLevel
+    case providerName, endpoint, model, apiFormat, openAIRequestFormat, models, preset, prompt, source, target, prefetchCount, userAgent, thinkingLevel, mangaTranslateAllPages
   }
 
   init(from decoder: Decoder) throws {
@@ -263,7 +265,8 @@ struct NovelTranslationConfiguration: Codable, Equatable {
       target: try container.decodeIfPresent(String.self, forKey: .target) ?? "简体中文",
       prefetchCount: try container.decodeIfPresent(Int.self, forKey: .prefetchCount) ?? 3,
       userAgent: try container.decodeIfPresent(String.self, forKey: .userAgent) ?? "Mozilla/5.0",
-      thinkingLevel: try container.decodeIfPresent(String.self, forKey: .thinkingLevel) ?? "off"
+      thinkingLevel: try container.decodeIfPresent(String.self, forKey: .thinkingLevel) ?? "off",
+      mangaTranslateAllPages: try container.decodeIfPresent(Bool.self, forKey: .mangaTranslateAllPages) ?? false
     )
   }
 
@@ -717,20 +720,22 @@ final class NovelTranslationStore: ObservableObject {
     workRevision = UUID()
   }
 
-  func translateRows(_ lines: [String]) async throws -> [String] {
+  func translateRows(_ lines: [String], progress: NovelTranslationProgress? = nil) async throws -> [String] {
     guard isEnabled else { throw NovelTranslationError.notConfigured }
     guard !lines.isEmpty else { return [] }
     let revision: String = configurationRevision
     let ticket: UUID = beginVisibleUnit()
     defer { finishVisibleUnit(ticket: ticket) }
-    let progress: NovelTranslationProgress = { [weak self] (completed: Int, total: Int) -> Void in
+    let reportProgress: NovelTranslationProgress = { [weak self] (completed: Int, total: Int) -> Void in
       Task { @MainActor [weak self] in
         guard let self, self.configurationRevision == revision, self.visibleUnit == ticket, total > 0 else { return }
-        self.currentProgress = max(self.currentProgress ?? 0, min(1, max(0, Double(completed) / Double(total))))
+        let boundedCompleted: Int = min(max(completed, 0), total)
+        self.currentProgress = max(self.currentProgress ?? 0, Double(boundedCompleted) / Double(total))
+        progress?(boundedCompleted, total)
       }
     }
     do {
-      let output: [String] = try await NovelTranslationClient(config: configuration, key: apiKey, authorizationHeader: authorizationHeader).translateRows(lines, progress: progress)
+      let output: [String] = try await NovelTranslationClient(config: configuration, key: apiKey, authorizationHeader: authorizationHeader).translateRows(lines, progress: reportProgress)
       try Task.checkCancellation()
       guard configurationRevision == revision else { throw CancellationError() }
       guard output.count == lines.count else { throw NovelTranslationError.invalidParagraphs }

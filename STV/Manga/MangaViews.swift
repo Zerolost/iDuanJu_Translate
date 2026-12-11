@@ -20,6 +20,7 @@ struct MangaHomeView: View {
     /// Refreshed on plugin / gate changes; walking every comic plugin used to happen several times per body.
     @State private var sources: [MangaSourceID] = []
     @State private var showBackToTop = false
+    @StateObject private var metadataPageTranslation: NovelMetadataTranslationPageModel = NovelMetadataTranslationPageModel()
     @Environment(\.layoutMetrics) private var layout
 
     private var activeProvider: MangaProvider? { MangaFixtures.provider ?? source?.provider }
@@ -47,7 +48,7 @@ struct MangaHomeView: View {
                     if let error { Text(error).dsFont(13, relativeTo: .footnote).foregroundStyle(STVTheme.accentWarm).padding(.horizontal, 16) }
                     LazyVGrid(columns: layout.posterGridItems(spacing: 10), spacing: 16) {
                         ForEach(items) { m in
-                            MangaCatalogEntry(item: m)
+                            MangaCatalogEntry(item: m, metadataTranslation: metadataPageTranslation)
                                 .onAppear { if hasMore, !loading, m.id == items.last?.id { Task { await load(more: true) } } }
                         }
                         if loading && items.isEmpty {
@@ -64,7 +65,7 @@ struct MangaHomeView: View {
                     categoryRow(prov)
                     LazyVGrid(columns: layout.posterGridItems(spacing: 10), spacing: 16) {
                         ForEach(items) { m in
-                            MangaCatalogEntry(item: m)
+                            MangaCatalogEntry(item: m, metadataTranslation: metadataPageTranslation)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -137,7 +138,7 @@ struct MangaHomeView: View {
             if !items.isEmpty {
                 NovelMetadataTranslationPageButton(entries: items.map { item in
                     NovelMetadataTranslationEntry(sourceID: item.id, title: item.title, intro: "")
-                })
+                }, model: metadataPageTranslation)
                 .padding(.trailing, 18).padding(.bottom, 84)
             }
         }
@@ -308,12 +309,12 @@ private struct MangaMetadataTranslationControl: View {
                 if longPressTriggered || showingSettings { longPressTriggered = false }
                 else { model.translateOrToggle() }
             } label: {
-                Label(model.isTranslating ? "正在翻译…" : model.isShowingTranslation ? "显示原文" : "翻译作品信息", systemImage: model.isTranslating ? "hourglass" : "character.book.closed")
+                Label(model.isShowingTranslation ? "显示原文" : "翻译作品信息", systemImage: "character.book.closed")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(STVTheme.accent)
                     .padding(.horizontal, 9).padding(.vertical, 6)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(STVTheme.accent.opacity(0.10)))
-                    .translationProgressRing(progress: model.currentProgress, inset: 1)
+                    .translationProgressRing(progress: model.currentProgress, inset: 1, isActive: model.isTranslating, shape: .roundedRectangle(10))
             }
             .buttonStyle(PressScale(scale: 0.96))
             .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in
@@ -335,10 +336,11 @@ private struct MangaMetadataTranslationControl: View {
 
 private struct MangaCatalogEntry: View {
     let item: MangaItem
+    var metadataTranslation: NovelMetadataTranslationPageModel? = nil
 
     var body: some View {
         NavigationLink(value: Route.manga(item)) {
-            MangaCell(item: item)
+            MangaCell(item: item, metadataTranslation: metadataTranslation)
         }
         .buttonStyle(PressScale(scale: 0.97))
         .accessibilityIdentifier("manga.cell.\(item.mangaId)")
@@ -349,13 +351,20 @@ struct MangaCell: View {
     @Environment(\.zoomNS) private var ns
     let item: MangaItem
     var displayedTitle: String? = nil
+    var metadataTranslation: NovelMetadataTranslationPageModel? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Color.clear.aspectRatio(3 / 4, contentMode: .fit)
                 .overlay { CoverView(url: item.cover, headers: item.source.provider.imageHeaders, corner: 12, maxPixelSize: CoverPixels.poster) }
                 .zoomSource("manga:" + item.id, ns)
-            NovelMetadataTranslationText(entry: NovelMetadataTranslationEntry(sourceID: item.id, title: item.title, intro: ""), field: .title, override: displayedTitle)
-                .font(.system(size: 13, weight: .semibold)).foregroundStyle(STVTheme.text).lineLimit(1).padding(.top, 3)
+            Group {
+                if let metadataTranslation: NovelMetadataTranslationPageModel = metadataTranslation {
+                    NovelMetadataTranslationText(entry: NovelMetadataTranslationEntry(sourceID: item.id, title: item.title, intro: ""), field: .title, override: displayedTitle, model: metadataTranslation)
+                } else {
+                    Text(displayedTitle ?? item.title)
+                }
+            }
+            .font(.system(size: 13, weight: .semibold)).foregroundStyle(STVTheme.text).lineLimit(1).padding(.top, 3)
             Text(item.tags.prefix(2).joined(separator: " · ").isEmpty ? item.author : item.tags.prefix(2).joined(separator: " · "))
                 .font(.system(size: 11.5)).foregroundStyle(STVTheme.secondary).lineLimit(1)
         }
@@ -554,24 +563,16 @@ struct MangaDetailView: View {
             HStack(spacing: 12) {
                 if let d = detail, !d.chapters.isEmpty { readButton(d) }
                 let on = store.isFavorite(item)
-                Button { withAnimation(DS.press) { store.toggleFavorite(detail?.item ?? item) } } label: {
-                    Circle()
-                        .fill(on ? STVTheme.favoriteSoft : Color.clear)
-                        .frame(width: 50, height: 50)
-                        .liquidGlass(Circle(), interactive: true)
-                        .overlay {
-                            if on { Circle().strokeBorder(STVTheme.favoriteLine, lineWidth: 1) }
-                            Image(systemName: on ? "heart.fill" : "heart")
-                                .font(.system(size: 19, weight: .semibold))
-                                .symbolRenderingMode(.monochrome)
-                                .foregroundStyle(on ? STVTheme.favorite : STVTheme.text)
-                        }
-                        .contentShape(Circle())
+                LiquidGlassIconButton(
+                    systemName: on ? "heart.fill" : "heart",
+                    label: on ? "取消收藏" : "收藏",
+                    size: 50,
+                    tint: on ? STVTheme.favorite : STVTheme.text,
+                    selected: on
+                ) {
+                    withAnimation(DS.press) { store.toggleFavorite(detail?.item ?? item) }
                 }
-                .frame(width: 50, height: 50)
-                .fixedSize()
-                .layoutPriority(1)
-                .buttonStyle(GlassPress()).accessibilityLabel(on ? "取消收藏" : "收藏").accessibilityIdentifier("manga.favorite")
+                .accessibilityIdentifier("manga.favorite")
             }
             .frame(maxWidth: .infinity)
         }
@@ -641,6 +642,9 @@ struct MangaReaderView: View {
     @State private var initialScrollPage = 0
     @State private var showTranslationSettings = false
     @State private var longPressTriggered = false
+    @State private var translationRequestChapter: String = ""
+    @State private var translationRequestSources: [String] = []
+    @State private var translationPageRequests: [MangaTranslationRequest] = []
     @StateObject private var translationController = MangaTranslationController()
     @ObservedObject private var translationSettings = NovelTranslationStore.shared
     @Environment(\.dismiss) private var dismiss
@@ -725,7 +729,7 @@ struct MangaReaderView: View {
                 .background(.ultraThinMaterial, in: Circle())
                 .background(Color.black.opacity(0.22), in: Circle())
                 .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.7))
-                .translationProgressRing(progress: translationController.currentProgress, inset: 2)
+                .translationProgressRing(progress: translationController.currentProgress, inset: 2, isActive: translationController.currentProgress != nil, shape: .circle)
                 .contentShape(Circle())
         }
         .buttonStyle(PressScale(scale: 0.94))
@@ -750,26 +754,41 @@ struct MangaReaderView: View {
 
     private func refreshTranslationTargets() {
         guard !pages.isEmpty else {
+            translationPageRequests = []
+            translationRequestSources = []
+            translationRequestChapter = ""
             translationController.updateVisiblePages([], selectedPageKey: nil)
             return
         }
-        var targets = Set<Int>()
-        let visiblePages = vertical ? (visible.isEmpty ? [page] : Array(visible)) : [page]
-        for index in visiblePages {
-            for candidate in (index - 1)...(index + 1) where pages.indices.contains(candidate) {
+        if translationRequestChapter != chapter.chapterId || translationRequestSources != pages {
+            let context: String = "漫画：\(item.title)；章节：\(chapter.title)。只翻译人物对白、聊天气泡、叙述框、次要人物小字和表达情绪的文字；忽略书封、招牌、衣服印字等场景道具上的文字。数组内每项属于一个独立文字区域，同一气泡的多行已经合成完整句。先通读上下文，保持人物、指代和语气一致；不要将旁白与道具文字拼成一句。短词、冠词、感叹和称呼也必须译全，不照抄遗漏的外语，不增添内容。"
+            let headers: [String: String] = provider.imageHeaders
+            translationPageRequests = pages.indices.map { (pageIndex: Int) -> MangaTranslationRequest in
+                MangaTranslationRequest(pageKey: pageKey(pageIndex), url: pages[pageIndex], headers: headers, context: context)
+            }
+            translationRequestSources = pages
+            translationRequestChapter = chapter.chapterId
+        }
+        var targets: Set<Int> = []
+        let visiblePages: [Int] = vertical ? (visible.isEmpty ? [page] : Array(visible)) : [page]
+        for index: Int in visiblePages {
+            for candidate: Int in (index - 1)...(index + 1) where pages.indices.contains(candidate) {
                 targets.insert(candidate)
             }
         }
-        let context: String = "漫画：\(item.title)；章节：\(chapter.title)。数组内每一项是一整块对白，先通读整页再翻译，保持角色、指代和情绪一致。所有对白都应译成目标语言，包括短句与称呼；不要漏译，不要照抄未翻译的外语，不增添内容，保持简洁。"
-        let ordered: [Int] = targets.sorted { (left: Int, right: Int) -> Bool in
-            let leftDistance: Int = abs(left - page)
-            let rightDistance: Int = abs(right - page)
-            return leftDistance == rightDistance ? left > right : leftDistance < rightDistance
+        let translateAllPages: Bool = vertical && translationSettings.configuration.mangaTranslateAllPages
+        let requests: [MangaTranslationRequest]
+        if translateAllPages {
+            requests = translationPageRequests
+        } else {
+            requests = targets.sorted { (left: Int, right: Int) -> Bool in
+                let leftDistance: Int = abs(left - page)
+                let rightDistance: Int = abs(right - page)
+                return leftDistance == rightDistance ? left > right : leftDistance < rightDistance
+            }.map { (pageIndex: Int) -> MangaTranslationRequest in translationPageRequests[pageIndex] }
         }
-        let requests = ordered.map { pageIndex in
-            MangaTranslationRequest(pageKey: pageKey(pageIndex), url: pages[pageIndex], headers: provider.imageHeaders, context: context)
-        }
-        translationController.updateVisiblePages(requests, selectedPageKey: pageKey(page))
+        let visibleKeys: Set<String> = Set(targets.map { (pageIndex: Int) -> String in pageKey(pageIndex) })
+        translationController.updateVisiblePages(requests, selectedPageKey: pageKey(page), translateAllPages: translateAllPages, visiblePageKeys: visibleKeys)
     }
 
     private var verticalReader: some View {

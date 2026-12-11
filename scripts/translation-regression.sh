@@ -52,7 +52,11 @@ TEST_SELECTION=(
   -only-testing:STVTests/NovelMetadataTranslationTests
   -only-testing:STVTests/MangaTranslationTests
   -only-testing:STVTests/MangaTranslationGeometryTests
+  -only-testing:STVTests/MangaTranslationPolicyTests
+  -only-testing:STVTests/MangaTranslationQueueTests
+  -only-testing:STVTests/NovelReaderPerformanceTests
   -only-testing:STVUITests/MangaTranslationUITests
+  -only-testing:STVTests/NovelTranslationProgressUITests
 )
 if [ -f STVTests/NovelMetadataPipelineTests.swift ]; then
   TEST_SELECTION+=(-only-testing:STVTests/NovelMetadataPipelineTests)

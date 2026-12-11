@@ -442,7 +442,6 @@ actor NovelMetadataTranslationPipeline {
 
 @MainActor
 final class NovelMetadataTranslationPageModel: ObservableObject {
-  static let shared: NovelMetadataTranslationPageModel = NovelMetadataTranslationPageModel()
   @Published private(set) var translations: [NovelMetadataTranslationEntry: (title: String?, intro: String?)] = [:]
   @Published private(set) var isTranslating: Bool = false
   @Published private(set) var isShowingTranslation: Bool = false
@@ -457,23 +456,31 @@ final class NovelMetadataTranslationPageModel: ObservableObject {
   private var batchProgress: [Int: Double] = [:]
   private var completedBatches: Set<Int> = []
 
-  private init() {}
+  private let pipeline: NovelMetadataTranslationPipeline
+  private let snapshotProvider: @MainActor () -> NovelMetadataTranslationModel.Snapshot
+
+  init(pipeline: NovelMetadataTranslationPipeline = .shared, snapshotProvider: @escaping @MainActor () -> NovelMetadataTranslationModel.Snapshot = { NovelMetadataTranslationModel.pageSnapshot() }) {
+    self.pipeline = pipeline
+    self.snapshotProvider = snapshotProvider
+  }
+
+  deinit { request?.cancel() }
 
   func translatedTitle(for entry: NovelMetadataTranslationEntry) -> String? {
-    guard isShowingTranslation, cacheScope == NovelMetadataTranslationModel.pageSnapshot().cacheScope else { return nil }
+    guard isShowingTranslation, cacheScope == snapshotProvider().cacheScope else { return nil }
     return translations[entry]?.title
   }
 
   func translatedIntro(for entry: NovelMetadataTranslationEntry) -> String? {
-    guard isShowingTranslation, cacheScope == NovelMetadataTranslationModel.pageSnapshot().cacheScope else { return nil }
+    guard isShowingTranslation, cacheScope == snapshotProvider().cacheScope else { return nil }
     return translations[entry]?.intro
   }
 
   func hasTranslation(for entries: [NovelMetadataTranslationEntry]) -> Bool {
-    guard cacheScope == NovelMetadataTranslationModel.pageSnapshot().cacheScope else { return false }
+    guard cacheScope == snapshotProvider().cacheScope else { return false }
     let values: [NovelMetadataTranslationEntry] = entries.filter(\.hasContent)
     return !values.isEmpty && values.allSatisfy { entry in
-      guard let result = translations[entry] else { return false }
+      guard let result: (title: String?, intro: String?) = translations[entry] else { return false }
       return (entry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || result.title != nil) && (entry.intro.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || result.intro != nil)
     }
   }
@@ -496,7 +503,7 @@ final class NovelMetadataTranslationPageModel: ObservableObject {
   }
 
   func configurationDidChange() {
-    let snapshot: NovelMetadataTranslationModel.Snapshot = NovelMetadataTranslationModel.pageSnapshot()
+    let snapshot: NovelMetadataTranslationModel.Snapshot = snapshotProvider()
     guard cacheScope != snapshot.cacheScope else { return }
     cancel()
     cacheScope = snapshot.cacheScope
@@ -508,7 +515,7 @@ final class NovelMetadataTranslationPageModel: ObservableObject {
   func translate(_ entries: [NovelMetadataTranslationEntry]) {
     cancel()
     configurationDidChange()
-    let snapshot: NovelMetadataTranslationModel.Snapshot = NovelMetadataTranslationModel.pageSnapshot()
+    let snapshot: NovelMetadataTranslationModel.Snapshot = snapshotProvider()
     guard snapshot.isEnabled else { message = "请长按此按钮配置翻译服务"; return }
     let batches: [[NovelMetadataTranslationEntry]] = NovelMetadataFields.batches(entries)
     let values: [NovelMetadataTranslationEntry] = batches.flatMap { $0 }
@@ -516,14 +523,15 @@ final class NovelMetadataTranslationPageModel: ObservableObject {
     activeEntries = entries
     totalItemCount = values.count
     completedItemCount = 0
-    currentProgress = 0
+    currentProgress = nil
     isTranslating = true
     message = nil
     let token: UUID = UUID()
     generation = token
+    let pipeline: NovelMetadataTranslationPipeline = self.pipeline
     request = Task { [weak self] in
       do {
-        let cached: [NovelMetadataTranslationValue?] = await NovelMetadataTranslationPipeline.shared.cached(values, snapshot: snapshot)
+        let cached: [NovelMetadataTranslationValue?] = await pipeline.cached(values, snapshot: snapshot)
         try Task.checkCancellation()
         guard let self, self.generation == token else { return }
         for (entry, value) in zip(values, cached) {
@@ -533,9 +541,9 @@ final class NovelMetadataTranslationPageModel: ObservableObject {
         let workBatches: [[NovelMetadataTranslationEntry]] = NovelMetadataFields.batches(missing)
         self.completedItemCount = values.count - missing.count
         self.isShowingTranslation = self.completedItemCount > 0
-        self.currentProgress = Double(self.completedItemCount) / Double(self.totalItemCount)
+        self.currentProgress = self.completedItemCount > 0 ? Double(self.completedItemCount) / Double(self.totalItemCount) : nil
         let runBatch: @Sendable (Int) async throws -> (Int, [NovelMetadataTranslationValue]) = { [weak self] index in
-          let output: [NovelMetadataTranslationValue] = try await NovelMetadataTranslationPipeline.shared.translate(workBatches[index], snapshot: snapshot) { [weak self] completed, total in
+          let output: [NovelMetadataTranslationValue] = try await pipeline.translate(workBatches[index], snapshot: snapshot) { [weak self] completed, total in
             Task { @MainActor [weak self] in
               guard let self, self.generation == token, self.isTranslating, !self.completedBatches.contains(index), total > 0 else { return }
               self.batchProgress[index] = Double(workBatches[index].count) * min(1, Double(completed) / Double(total))
@@ -555,7 +563,7 @@ final class NovelMetadataTranslationPageModel: ObservableObject {
           }
           while let (index, output) = try await group.next() {
             try Task.checkCancellation()
-            guard self.generation == token, NovelMetadataTranslationModel.pageSnapshot().cacheScope == snapshot.cacheScope else { group.cancelAll(); return }
+            guard self.generation == token, self.snapshotProvider().cacheScope == snapshot.cacheScope else { group.cancelAll(); return }
             for (entry, value) in zip(workBatches[index], output) { self.translations[entry] = (value.title, value.intro) }
             self.completedBatches.insert(index)
             self.batchProgress[index] = nil
@@ -584,18 +592,81 @@ final class NovelMetadataTranslationPageModel: ObservableObject {
 }
 
 struct NovelTranslationProgressRing: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
   let progress: Double?
   var lineWidth: CGFloat = 2
+  var isActive: Bool = false
+  var shape: NovelTranslationProgressShape = .circle
+  var tint: Color = STVTheme.accent
+  @State private var breathing: Bool = false
+
+  private var presentation: NovelTranslationProgressPresentation {
+    NovelTranslationProgressPresentation(progress: progress, isActive: isActive)
+  }
 
   var body: some View {
-    if let progress {
-      Circle()
-        .trim(from: 0, to: max(0.035, min(1, progress.isFinite ? progress : 0)))
-        .stroke(STVTheme.accent.opacity(0.8), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-        .rotationEffect(.degrees(-90))
-        .animation(.easeOut(duration: 0.2), value: progress)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+    if presentation.isVisible {
+      ZStack {
+        NovelTranslationProgressOutline(shape: shape)
+          .stroke(tint.opacity(presentation.isIndeterminate ? 0 : 0.15), lineWidth: lineWidth)
+        NovelTranslationProgressOutline(shape: shape)
+          .trim(from: 0, to: CGFloat(presentation.fraction ?? 1))
+          .stroke(tint.opacity(0.8), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+          .opacity(presentation.isIndeterminate ? (reduceMotion ? 0.55 : (breathing ? 0.75 : 0.3)) : 1)
+          .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: presentation.fraction)
+          .animation(reduceMotion || !presentation.isIndeterminate ? nil : .easeInOut(duration: 1).repeatForever(autoreverses: true), value: breathing)
+      }
+      .rotationEffect(shape == .circle ? .degrees(-90) : .zero)
+      .task(id: presentation.isIndeterminate && !reduceMotion) {
+        breathing = false
+        if presentation.isIndeterminate && !reduceMotion { breathing = true }
+      }
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+    }
+  }
+}
+
+struct NovelTranslationProgressPresentation {
+  let progress: Double?
+  let isActive: Bool
+
+  var fraction: Double? {
+    guard let progress: Double, progress.isFinite else { return nil }
+    return max(0, min(1, progress))
+  }
+
+  var isVisible: Bool { isActive || fraction != nil }
+  var isIndeterminate: Bool { isVisible && fraction == nil }
+  var accessibilityValue: String {
+    if let fraction: Double { return "\(Int(fraction * 100))%" }
+    return isActive ? "正在处理" : ""
+  }
+}
+
+enum NovelTranslationProgressShape: Equatable {
+  case automatic
+  case circle
+  case capsule
+  case roundedRectangle(CGFloat)
+}
+
+private struct NovelTranslationProgressOutline: Shape {
+  let shape: NovelTranslationProgressShape
+
+  func path(in rect: CGRect) -> Path {
+    switch shape {
+    case .circle:
+      return Circle().path(in: rect)
+    case .capsule:
+      return Capsule(style: .continuous).path(in: rect)
+    case .roundedRectangle(let radius):
+      return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect)
+    case .automatic:
+      if rect.width > rect.height * 1.2 {
+        return RoundedRectangle(cornerRadius: min(14, rect.height / 2), style: .continuous).path(in: rect)
+      }
+      return Circle().path(in: rect)
     }
   }
 }
@@ -603,42 +674,38 @@ struct NovelTranslationProgressRing: View {
 struct NovelTranslationProgressRingModifier: ViewModifier {
   let progress: Double?
   let inset: CGFloat
+  let isActive: Bool
+  let shape: NovelTranslationProgressShape
+  let tint: Color
+
+  private var insetShape: NovelTranslationProgressShape {
+    if case .roundedRectangle(let radius) = shape { return .roundedRectangle(max(0, radius - inset)) }
+    return shape
+  }
 
   func body(content: Content) -> some View {
     content
       .overlay {
-        GeometryReader { geometry in
-          if let value: Double = progress {
-            let fraction: CGFloat = CGFloat(max(0.035, min(1, value.isFinite ? value : 0)))
-            if geometry.size.width > geometry.size.height * 1.2 {
-              RoundedRectangle(cornerRadius: min(14, geometry.size.height / 2), style: .continuous)
-                .trim(from: 0, to: fraction)
-                .stroke(STVTheme.accent.opacity(0.75), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                .animation(.easeOut(duration: 0.2), value: value)
-            } else {
-              NovelTranslationProgressRing(progress: value)
-            }
-          }
-        }
-        .padding(inset)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        NovelTranslationProgressRing(progress: progress, lineWidth: 1.5, isActive: isActive, shape: insetShape, tint: tint)
+          .padding(inset)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
       }
-      .accessibilityValue(progress.map { "\(Int(max(0, min(1, $0.isFinite ? $0 : 0)) * 100))%" } ?? "")
+      .accessibilityValue(NovelTranslationProgressPresentation(progress: progress, isActive: isActive).accessibilityValue)
   }
 }
 
 extension View {
-  func translationProgressRing(progress: Double?, inset: CGFloat = 3) -> some View {
-    modifier(NovelTranslationProgressRingModifier(progress: progress, inset: inset))
+  func translationProgressRing(progress: Double?, inset: CGFloat = 3, isActive: Bool = false, shape: NovelTranslationProgressShape = .automatic, tint: Color = STVTheme.accent) -> some View {
+    modifier(NovelTranslationProgressRingModifier(progress: progress, inset: inset, isActive: isActive, shape: shape, tint: tint))
   }
 }
 
 struct NovelMetadataTranslationPageButton: View {
   let entries: [NovelMetadataTranslationEntry]
-  @ObservedObject private var model = NovelMetadataTranslationPageModel.shared
-  @State private var showingSettings = false
-  @State private var longPressTriggered = false
+  @ObservedObject var model: NovelMetadataTranslationPageModel
+  @State private var showingSettings: Bool = false
+  @State private var longPressTriggered: Bool = false
 
   var body: some View {
     VStack(alignment: .trailing, spacing: 5) {
@@ -652,7 +719,7 @@ struct NovelMetadataTranslationPageButton: View {
         .frame(width: 48, height: 48)
         .background(Circle().fill(STVTheme.glass))
         .overlay(Circle().strokeBorder(STVTheme.accent.opacity(0.18), lineWidth: 1))
-        .translationProgressRing(progress: model.currentProgress)
+        .translationProgressRing(progress: model.currentProgress, isActive: model.isTranslating, shape: .circle)
         .contentShape(Circle())
       }
       .accessibilityIdentifier("novel.metadata.page.translation")
@@ -660,6 +727,7 @@ struct NovelMetadataTranslationPageButton: View {
       .highPriorityGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in longPressTriggered = true; showingSettings = true })
       .accessibilityLabel(model.isTranslating ? "正在翻译作品信息" : (model.hasTranslation(for: entries) && model.isShowingTranslation ? "隐藏作品信息译文" : "翻译当前作品列表标题与简介"))
       .accessibilityHint("长按打开翻译设置")
+      .accessibilityValue(model.isTranslating ? "已完成 \(model.completedItemCount)/\(model.totalItemCount) 部作品" : "")
       if let message = model.message { Text(message).font(.system(size: 11)).foregroundStyle(STVTheme.accentWarm) }
     }
     .sheet(isPresented: $showingSettings, onDismiss: {
@@ -677,7 +745,7 @@ struct NovelMetadataTranslationText: View {
   let entry: NovelMetadataTranslationEntry
   let field: Field
   var override: String? = nil
-  @ObservedObject private var model = NovelMetadataTranslationPageModel.shared
+  @ObservedObject var model: NovelMetadataTranslationPageModel
 
   var body: some View {
     let value = field == .title ? model.translatedTitle(for: entry) : model.translatedIntro(for: entry)
@@ -746,24 +814,24 @@ struct NovelMetadataTranslationButton: View {
   }
 
   @ViewBuilder private var buttonLabel: some View {
-    let showing = model.isShowingTranslation && model.translatedTitle != nil || model.isShowingTranslation && model.translatedIntro != nil
-    let title = model.isTranslating ? "正在翻译…" : (showing ? "隐藏译文" : (model.translatedTitle != nil || model.translatedIntro != nil ? "显示译文" : "翻译作品信息"))
+    let showing: Bool = model.isShowingTranslation && (model.translatedTitle != nil || model.translatedIntro != nil)
+    let title: String = showing ? "隐藏译文" : (model.translatedTitle != nil || model.translatedIntro != nil ? "显示译文" : "翻译作品信息")
     switch style {
     case .inline:
-      Label(title, systemImage: model.isTranslating ? "hourglass" : "character.book.closed")
+      Label(title, systemImage: "character.book.closed")
         .font(.system(size: 11.5, weight: .semibold))
         .foregroundStyle(STVTheme.accent)
         .padding(.horizontal, 9).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(STVTheme.accent.opacity(0.10)))
-        .translationProgressRing(progress: model.currentProgress, inset: 1)
+        .translationProgressRing(progress: model.currentProgress, inset: 1, isActive: model.isTranslating, shape: .roundedRectangle(10))
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     case .detail:
-      Label(title, systemImage: model.isTranslating ? "hourglass" : "character.book.closed")
+      Label(title, systemImage: "character.book.closed")
         .font(.system(size: 15, weight: .semibold))
         .foregroundStyle(STVTheme.accent)
         .frame(maxWidth: .infinity).frame(height: 48)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(STVTheme.accent.opacity(0.11)))
-        .translationProgressRing(progress: model.currentProgress, inset: 2)
+        .translationProgressRing(progress: model.currentProgress, inset: 2, isActive: model.isTranslating, shape: .roundedRectangle(14))
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
   }
@@ -815,6 +883,17 @@ struct NovelTranslationButton: View {
 
   private var icon: String { store.readerEnabled ? "character.book.closed.fill" : "character.book.closed" }
   private var label: String { store.readerEnabled ? "关闭自动翻译" : "开启自动翻译" }
+  private var progressShape: NovelTranslationProgressShape {
+    switch style {
+    case .glass, .media: return .circle
+    case .action: return .roundedRectangle(14)
+    case .detailAction: return .capsule
+    }
+  }
+  private var isTranslating: Bool {
+    if case .translating = store.status { return true }
+    return false
+  }
 
   var body: some View {
     Button {
@@ -827,7 +906,7 @@ struct NovelTranslationButton: View {
       }
     } label: {
       buttonLabel
-        .translationProgressRing(progress: store.currentProgress, inset: 2)
+        .translationProgressRing(progress: store.currentProgress, inset: 2, isActive: isTranslating, shape: progressShape, tint: style == .action || style == .detailAction ? .white : STVTheme.accent)
     }
     .buttonStyle(PressScale(scale: style == .glass || style == .media ? 0.94 : 0.98))
     .highPriorityGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in
@@ -888,7 +967,10 @@ struct NovelTranslationSettingsView: View {
   @State private var previewInput = "春の風が、窓辺のカーテンを静かに揺らした。"
   @State private var previewResult: String?
   @State private var previewError: String?
-  @State private var previewing = false
+  @State private var previewing: Bool = false
+  @State private var previewProgress: Double?
+  @State private var previewGeneration: UUID = UUID()
+  @State private var previewTask: Task<Void, Never>?
   @ScaledMetric(relativeTo: .body) private var modelBarHeight: CGFloat = 34
   let initialPreview: String
 
@@ -1104,6 +1186,14 @@ struct NovelTranslationSettingsView: View {
               .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
           }
 
+          section("漫画翻译") {
+            Toggle("滚动阅读时翻译全部页", isOn: draftBinding(\.mangaTranslateAllPages))
+              .tint(STVTheme.accent)
+              .accessibilityIdentifier("translation.settings.mangaAllPages")
+            Text("仅对滚动阅读生效。会在后台翻译本章全部图片；需要极快的 Token 输出速度才能保证连续阅读体验，并会增加接口用量。")
+              .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
+          }
+
           section("按章预取") {
             Picker("预取章节", selection: draftBinding(\.prefetchCount)) {
               Text("关闭").tag(0)
@@ -1124,16 +1214,14 @@ struct NovelTranslationSettingsView: View {
               .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(STVTheme.bg))
               .accessibilityLabel("翻译预览原文")
             Button {
-              Task { await runPreview() }
+              previewTask = Task { await runPreview() }
             } label: {
-              HStack(spacing: 8) {
-                if previewing { ProgressView().tint(.white) }
-                Label(previewing ? "正在请求…" : "保存并测试翻译", systemImage: "character.book.closed")
-              }
+              Label("保存并测试翻译", systemImage: "character.book.closed")
               .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
               .frame(maxWidth: .infinity).frame(height: 46)
               .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(STVTheme.accent))
             }
+            .translationProgressRing(progress: previewProgress, inset: 2, isActive: previewing, shape: .roundedRectangle(14), tint: .white)
             .buttonStyle(PressScale(scale: 0.98))
             .disabled(previewing || previewInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityIdentifier("translation.preview.run")
@@ -1153,12 +1241,6 @@ struct NovelTranslationSettingsView: View {
             }
           }
 
-          HStack(spacing: 8) {
-            Circle().fill(statusColor).frame(width: 8, height: 8)
-            Text(store.statusText).font(.system(size: 12, weight: .medium)).foregroundStyle(STVTheme.secondary)
-            Spacer()
-          }
-          .padding(.horizontal, 4)
         }
         .padding(16)
       }
@@ -1168,6 +1250,7 @@ struct NovelTranslationSettingsView: View {
         HStack(spacing: 8) {
           Circle().fill(statusColor).frame(width: 8, height: 8)
           Text(store.statusText).font(.system(size: 12, weight: .medium)).foregroundStyle(STVTheme.secondary)
+            .accessibilityIdentifier("translation.settings.statusText")
           Spacer(minLength: 0)
         }
         .padding(.horizontal, 20)
@@ -1200,6 +1283,13 @@ struct NovelTranslationSettingsView: View {
         authorizationOrigin = draftSecretOrigin ?? ""
         retainCredentials = false
         readerEnabledDraft = store.readerEnabled
+      }
+      .onDisappear {
+        previewTask?.cancel()
+        previewTask = nil
+        previewGeneration = UUID()
+        previewing = false
+        previewProgress = nil
       }
       .compatOnChange(of: authorizationHeader) { _ in authorizationOrigin = serviceOrigin(draft.endpoint) ?? "" }
       .sheet(isPresented: $showModelManager) {
@@ -1274,16 +1364,39 @@ struct NovelTranslationSettingsView: View {
 
   @MainActor
   private func runPreview() async {
+    guard !previewing else { return }
     saveDraft()
+    let snapshot: NovelMetadataTranslationModel.Snapshot = NovelMetadataTranslationModel.pageSnapshot()
+    let token: UUID = UUID()
+    let original: String = previewInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    previewGeneration = token
     previewing = true
+    previewProgress = nil
     previewResult = nil
     previewError = nil
+    defer {
+      if previewGeneration == token {
+        previewing = false
+        previewProgress = nil
+        previewTask = nil
+      }
+    }
     do {
-      previewResult = try await store.translateSnippet(previewInput)
+      guard snapshot.isEnabled else { throw NovelTranslationError.notConfigured }
+      let output: [String] = try await store.translateRows([original], progress: { (completed: Int, total: Int) -> Void in
+        Task { @MainActor in
+          guard previewGeneration == token, previewing, total > 0 else { return }
+          previewProgress = max(previewProgress ?? 0, min(1, max(0, Double(completed) / Double(total))))
+        }
+      })
+      try Task.checkCancellation()
+      guard previewGeneration == token, NovelMetadataTranslationModel.pageSnapshot().cacheScope == snapshot.cacheScope else { return }
+      previewResult = output.first
+    } catch is CancellationError {
     } catch {
+      guard previewGeneration == token else { return }
       previewError = error.localizedDescription
     }
-    previewing = false
   }
 
   private func draftBinding(_ keyPath: WritableKeyPath<NovelTranslationConfiguration, String>) -> Binding<String> {
@@ -1297,6 +1410,13 @@ struct NovelTranslationSettingsView: View {
     Binding(
       get: { draft[keyPath: keyPath] },
       set: { value in draft[keyPath: keyPath] = value }
+    )
+  }
+
+  private func draftBinding(_ keyPath: WritableKeyPath<NovelTranslationConfiguration, Bool>) -> Binding<Bool> {
+    Binding(
+      get: { draft[keyPath: keyPath] },
+      set: { (value: Bool) -> Void in draft[keyPath: keyPath] = value }
     )
   }
 

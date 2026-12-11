@@ -1,11 +1,12 @@
 import Foundation
 
 enum MangaTranslationInpainting {
-  static func cleanedPixels(_ source: [UInt8], width: Int, height: Int, background: [UInt8], dilation: Int = 2) -> [UInt8]? {
-    guard width > 0, height > 0, source.count == width * height * 4, background.count >= 3, dilation >= 0 else { return nil }
+  static func cleanedPixels(_ source: [UInt8], width: Int, height: Int, background: [UInt8], dilation: Int = 2, allowedMask: [Bool]? = nil) -> [UInt8]? {
+    guard width > 0, height > 0, source.count == width * height * 4, background.count >= 3, dilation >= 0, allowedMask == nil || allowedMask?.count == width * height else { return nil }
     let count: Int = width * height
     var glyphMask: [Bool] = Array(repeating: false, count: count)
     var covered: Int = 0
+    var protected: [Bool] = Array(repeating: false, count: count)
     for index: Int in 0..<count {
       let offset: Int = index * 4
       let contrast: Int = max(abs(Int(source[offset]) - Int(background[0])), max(abs(Int(source[offset + 1]) - Int(background[1])), abs(Int(source[offset + 2]) - Int(background[2]))))
@@ -13,6 +14,21 @@ enum MangaTranslationInpainting {
         glyphMask[index] = true
         covered += 1
       }
+    }
+    if let allowed: [Bool] = allowedMask {
+      var queue: [Int] = []
+      for index: Int in 0..<count where glyphMask[index] && !allowed[index] { protected[index] = true; queue.append(index) }
+      var cursor: Int = 0
+      while cursor < queue.count {
+        let index: Int = queue[cursor]
+        cursor += 1
+        let x: Int = index % width
+        let y: Int = index / width
+        let neighbors: [Int] = [x > 0 ? index - 1 : -1, x + 1 < width ? index + 1 : -1, y > 0 ? index - width : -1, y + 1 < height ? index + width : -1]
+        for next: Int in neighbors where next >= 0 && glyphMask[next] && !protected[next] { protected[next] = true; queue.append(next) }
+      }
+      for index: Int in 0..<count { glyphMask[index] = glyphMask[index] && allowed[index] && !protected[index] }
+      covered = glyphMask.filter { (value: Bool) -> Bool in value }.count
     }
     guard covered > 0, Double(covered) / Double(count) < 0.72 else { return nil }
     var mask: [Bool] = glyphMask
@@ -22,7 +38,7 @@ enum MangaTranslationInpainting {
           for dx: Int in -dilation...dilation where dx * dx + dy * dy <= dilation * dilation + 1 {
             let nx: Int = x + dx
             let ny: Int = y + dy
-            if nx >= 0, nx < width, ny >= 0, ny < height { mask[ny * width + nx] = true }
+            if nx >= 0, nx < width, ny >= 0, ny < height, !protected[ny * width + nx], allowedMask?[ny * width + nx] ?? true { mask[ny * width + nx] = true }
           }
         }
       }

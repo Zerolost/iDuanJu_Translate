@@ -549,6 +549,7 @@ struct CardSlice: View {
 
 /// Searches every enabled 书源 & novel plugin at once in one unified result list.
 struct NovelSearchView: View {
+  @StateObject private var metadataTranslation: NovelMetadataTranslationPageModel = NovelMetadataTranslationPageModel()
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var sources = LegadoSourceStore.shared
     @ObservedObject private var pluginStore = PluginStore.shared
@@ -693,7 +694,7 @@ struct NovelSearchView: View {
                     if !pageMetadata.isEmpty {
                         HStack {
                             Spacer(minLength: 0)
-                            NovelMetadataTranslationPageButton(entries: pageMetadata)
+                            NovelMetadataTranslationPageButton(entries: pageMetadata, model: metadataTranslation)
                         }
                         .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 10)
                         .background {
@@ -860,7 +861,7 @@ struct NovelSearchView: View {
                     .frame(width: lead ? 64 : 58, height: lead ? 90 : 82)
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 6) {
-                        NovelMetadataTranslationText(entry: NovelMetadataTranslationEntry(sourceID: g.id, title: g.name, intro: intro), field: .title)
+                        NovelMetadataTranslationText(entry: NovelMetadataTranslationEntry(sourceID: g.id, title: g.name, intro: intro), field: .title, model: metadataTranslation)
                             .font(.system(size: lead ? 17 : 16, weight: .bold))
                             .foregroundStyle(STVTheme.text)
                             .lineLimit(1)
@@ -872,7 +873,7 @@ struct NovelSearchView: View {
                         Text(meta).font(.system(size: 12)).foregroundStyle(STVTheme.secondary).lineLimit(1).padding(.top, 3)
                     }
                     if !intro.isEmpty {
-                        NovelMetadataTranslationText(entry: NovelMetadataTranslationEntry(sourceID: g.id, title: g.name, intro: intro), field: .intro)
+                        NovelMetadataTranslationText(entry: NovelMetadataTranslationEntry(sourceID: g.id, title: g.name, intro: intro), field: .intro, model: metadataTranslation)
                             .font(.system(size: 12))
                             .foregroundStyle(lead ? STVTheme.secondary : STVTheme.tertiary)
                             .lineSpacing(2)
