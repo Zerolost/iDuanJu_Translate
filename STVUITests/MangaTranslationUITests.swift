@@ -31,26 +31,23 @@ final class MangaTranslationUITests: XCTestCase {
   }
 
   private func dismissPasswordSavePromptIfPresent() {
-    let appButton: XCUIElement = app.buttons["Not Now"].firstMatch
-    if appButton.waitForExistence(timeout: 1) {
-      appButton.tap()
-      return
-    }
-    let appAlertButton: XCUIElement = app.alerts.buttons["Not Now"].firstMatch
-    if appAlertButton.exists {
-      appAlertButton.tap()
-      return
-    }
     let springboard: XCUIApplication = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-    let systemButton: XCUIElement = springboard.buttons["Not Now"].firstMatch
-    if systemButton.waitForExistence(timeout: 3) {
-      systemButton.tap()
+    let promptLabel: NSPredicate = NSPredicate(format: "label == %@", "Save Password?")
+    let buttonLabel: NSPredicate = NSPredicate(format: "label == %@", "Not Now")
+    let promptInApp: XCUIElement = app.descendants(matching: .any).matching(promptLabel).firstMatch
+    let promptInSystem: XCUIElement = springboard.descendants(matching: .any).matching(promptLabel).firstMatch
+    guard promptInApp.waitForExistence(timeout: 2) || promptInSystem.exists else { return }
+    let buttonInApp: XCUIElement = app.descendants(matching: .any).matching(buttonLabel).firstMatch
+    if buttonInApp.exists {
+      buttonInApp.tap()
       return
     }
-    let systemAlertButton: XCUIElement = springboard.alerts.buttons["Not Now"].firstMatch
-    if systemAlertButton.exists {
-      systemAlertButton.tap()
+    let buttonInSystem: XCUIElement = springboard.descendants(matching: .any).matching(buttonLabel).firstMatch
+    if buttonInSystem.exists {
+      buttonInSystem.tap()
+      return
     }
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.66)).tap()
   }
 
   func testSettingsExposeExactlyOnePersistentServiceStatus() {

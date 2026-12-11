@@ -1061,6 +1061,7 @@ struct NovelTranslationSettingsView: View {
             SecureField("API Key（可留空使用自定义 Authorization）", text: $apiKey)
               .textInputAutocapitalization(.never)
               .autocorrectionDisabled()
+              .textContentType(nil)
               .accessibilityIdentifier("translation.settings.apiKey")
             HStack(spacing: 8) {
               TextField("User-Agent", text: draftBinding(\.userAgent))
