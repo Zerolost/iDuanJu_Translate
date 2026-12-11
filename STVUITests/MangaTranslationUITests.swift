@@ -160,8 +160,9 @@ final class MangaTranslationUITests: XCTestCase {
     let modelSettings: XCUIElement = element("translation.models.settings.gpt-4o-mini")
     XCTAssertTrue(modelSettings.waitForExistence(timeout: 10))
     modelSettings.tap()
+    let modelID: XCUIElement = element("translation.modelDetail.id")
+    XCTAssertTrue(modelID.waitForExistence(timeout: 10))
     for identifier in [
-      "translation.modelDetail.id",
       "translation.modelDetail.name",
       "translation.modelDetail.provider",
       "translation.modelDetail.contextWindow",
@@ -173,17 +174,37 @@ final class MangaTranslationUITests: XCTestCase {
       "translation.modelDetail.audioInput",
       "translation.modelDetail.videoInput",
       "translation.modelDetail.imageOutput",
-      "translation.modelDetail.audioOutput",
-      "translation.modelDetail.quickTest"
+      "translation.modelDetail.audioOutput"
     ] {
-      XCTAssertTrue(element(identifier).waitForExistence(timeout: 5), identifier)
+      XCTAssertTrue(element(identifier).exists, identifier)
     }
+    XCTAssertTrue(element("translation.modelDetail.quickTest").exists)
     XCTAssertFalse(element("translation.modelDetail.restoreDefaults").exists)
     screenshot("translation-model-details")
-    scrollTo(element("translation.modelDetail.hidden"), in: "translation.modelDetail.scroll")
+    reveal(element("translation.modelDetail.hidden"), in: "translation.modelDetail.scroll")
     screenshot("translation-model-capabilities")
-    scrollTo(element("translation.modelDetail.quickTest"), in: "translation.modelDetail.scroll")
+    reveal(element("translation.modelDetail.quickTest"), in: "translation.modelDetail.scroll")
     screenshot("translation-model-test-controls")
+  }
+
+  private func reveal(_ target: XCUIElement, in scrollViewIdentifier: String, limit: Int = 8) {
+    guard !target.isHittable else { return }
+    let scrollView: XCUIElement = app.scrollViews[scrollViewIdentifier].firstMatch
+    XCTAssertTrue(scrollView.waitForExistence(timeout: 10), scrollViewIdentifier)
+    let appFrame: CGRect = app.frame
+    let viewport: CGRect = scrollView.frame.intersection(appFrame).insetBy(dx: 16, dy: 24)
+    guard !viewport.isNull, viewport.width > 0, viewport.height > 80 else {
+      XCTFail("Invalid scroll viewport: \(scrollViewIdentifier)")
+      return
+    }
+    let origin: XCUICoordinate = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+    let start: XCUICoordinate = origin.withOffset(CGVector(dx: viewport.midX - appFrame.minX, dy: viewport.minY + viewport.height * 0.76 - appFrame.minY))
+    let end: XCUICoordinate = origin.withOffset(CGVector(dx: viewport.midX - appFrame.minX, dy: viewport.minY + viewport.height * 0.36 - appFrame.minY))
+    for _: Int in 0..<limit {
+      if target.isHittable { return }
+      start.press(forDuration: 0.01, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.1)
+    }
+    XCTAssertTrue(target.isHittable, target.identifier)
   }
 
   private func scrollTo(_ target: XCUIElement, in scrollViewIdentifier: String? = nil, useFirstScrollView: Bool = false, limit: Int = 5) {

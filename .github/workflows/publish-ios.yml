@@ -78,10 +78,9 @@ jobs:
           - 修复 Xcode 编译失败：分类请求 session 遮蔽、数值类型歧义、时长表达式推导超时。
           - 苹果 CMS 分类独立分页、完整分类刷新、错误提示与父分类空结果说明。
           - 小说新增「发现好书」，读取导入书源的 exploreUrl / ruleExplore，支持文本、JSON 和 JS 生成栏目。
-          - 同步更新 README、Android 功能与固定签名发布流程。
+          - 本发布仅包含 iOS 未签名 IPA，不构建其他平台。
 
-          IPA 未签名，需自行重签侧载。推荐来自用户导入书源，不内置第三方榜单。
-          验证：双端默认打包 Actions 成功；IPA 包结构、平台、版本及 SHA-256 均已校验。可选模拟器回归单独运行，本轮不宣称真机验证通过。
+          IPA 未签名，需自行重签侧载。验证范围包含 iOS 构建、包结构、平台、版本及 SHA-256 校验；模拟器回归单独报告，不宣称真机验证通过。
 
           源码：$BUILD_SHA
           构建：https://github.com/$GH_REPO/actions/runs/$BUILD_RUN

@@ -1253,7 +1253,9 @@ struct NovelTranslationSettingsView: View {
       .safeAreaInset(edge: .bottom, spacing: 0) {
         HStack(spacing: 8) {
           Circle().fill(statusColor).frame(width: 8, height: 8)
+            .accessibilityHidden(true)
           Text(store.statusText).font(.system(size: 12, weight: .medium)).foregroundStyle(STVTheme.secondary)
+            .accessibilityIdentifier("translation.settings.statusText")
           Spacer(minLength: 0)
         }
         .padding(.horizontal, 20)
@@ -1261,9 +1263,6 @@ struct NovelTranslationSettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial)
         .overlay(alignment: .top) { Rectangle().fill(STVTheme.hairline).frame(height: 0.5) }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(store.statusText)
-        .accessibilityIdentifier("translation.settings.statusText")
       }
       .navigationTitle("翻译设置")
       .navigationBarTitleDisplayMode(.inline)

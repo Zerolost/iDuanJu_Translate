@@ -493,8 +493,8 @@ struct NovelTranslationModelDetailView: View {
         }
         .padding(16)
       }
-      .background(STVTheme.bg.ignoresSafeArea())
       .accessibilityIdentifier("translation.modelDetail.scroll")
+      .background(STVTheme.bg.ignoresSafeArea())
       .onDisappear {
         quickTestTask?.cancel()
         quickTestTask = nil
