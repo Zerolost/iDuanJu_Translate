@@ -3,12 +3,15 @@ import XCTest
 final class MangaTranslationUITests: XCTestCase {
   private var app: XCUIApplication!
 
-  private func launchApp() {
+  private func launchApp(translationTestAPIKey: String? = nil) {
     app = XCUIApplication()
     app.launchEnvironment["STV_HERO_STILL"] = "1"
     app.launchEnvironment["STV_HOME_TAB"] = "manga"
     app.launchEnvironment["STV_MANGA_FIXTURE"] = "1"
     app.launchEnvironment["STV_TRANSLATION_TEST_SCOPE"] = UUID().uuidString
+    if let translationTestAPIKey {
+      app.launchEnvironment["STV_TRANSLATION_TEST_API_KEY"] = translationTestAPIKey
+    }
     app.launch()
   }
 
@@ -30,33 +33,11 @@ final class MangaTranslationUITests: XCTestCase {
     add(attachment)
   }
 
-  private func dismissPasswordSavePromptIfPresent() {
-    let springboard: XCUIApplication = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-    let promptLabel: NSPredicate = NSPredicate(format: "label == %@", "Save Password?")
-    let buttonLabel: NSPredicate = NSPredicate(format: "label == %@", "Not Now")
-    let promptInApp: XCUIElement = app.descendants(matching: .any).matching(promptLabel).firstMatch
-    let promptInSystem: XCUIElement = springboard.descendants(matching: .any).matching(promptLabel).firstMatch
-    guard promptInApp.waitForExistence(timeout: 2) || promptInSystem.exists else { return }
-    let buttonInApp: XCUIElement = app.descendants(matching: .any).matching(buttonLabel).firstMatch
-    if buttonInApp.exists {
-      buttonInApp.tap()
-      return
-    }
-    let buttonInSystem: XCUIElement = springboard.descendants(matching: .any).matching(buttonLabel).firstMatch
-    if buttonInSystem.exists {
-      buttonInSystem.tap()
-      return
-    }
-    app.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.66)).tap()
-  }
-
   func testSettingsExposeExactlyOnePersistentServiceStatus() {
     continueAfterFailure = false
-    launchApp()
+    launchApp(translationTestAPIKey: "offline-status-test")
     openTranslationSettings()
-    replaceText(element("translation.settings.apiKey"), with: "offline-status-test")
     tap("translation.settings.save")
-    dismissPasswordSavePromptIfPresent()
     let readerButton: XCUIElement = element("manga.translation")
     XCTAssertTrue(readerButton.waitForExistence(timeout: 10))
     readerButton.press(forDuration: 0.8)

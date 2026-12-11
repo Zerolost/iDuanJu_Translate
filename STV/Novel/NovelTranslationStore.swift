@@ -496,6 +496,12 @@ final class NovelTranslationStore: ObservableObject {
     let resolvedCredentialReader: CredentialReader = credentialReader ?? { (account: String) -> String? in Self.keychainValue(account: account) }
     let resolvedCredentialWriter: CredentialWriter = credentialWriter ?? { (account: String, value: String) -> Void in KeychainStore.set(value, account: account) }
     let resolvedCredentialDeleter: CredentialDeleter = credentialDeleter ?? { (account: String) -> Void in KeychainStore.delete(account: account) }
+#if DEBUG
+    let testAPIKey: String = ProcessInfo.processInfo.environment["STV_TRANSLATION_TEST_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !testScope.isEmpty, !testAPIKey.isEmpty {
+      resolvedCredentialWriter(Self.keychainAccount + resolvedKeychainScope, testAPIKey)
+    }
+#endif
     self.defaults = resolvedDefaults
     self.fileManager = fileManager
     self.keychainScope = resolvedKeychainScope
