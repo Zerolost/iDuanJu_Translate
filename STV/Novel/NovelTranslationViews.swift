@@ -592,13 +592,16 @@ final class NovelMetadataTranslationPageModel: ObservableObject {
 }
 
 struct NovelTranslationProgressRing: View {
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion: Bool
   let progress: Double?
   var lineWidth: CGFloat = 2
   var isActive: Bool = false
   var shape: NovelTranslationProgressShape = .circle
   var tint: Color = STVTheme.accent
+  var reduceMotionOverride: Bool? = nil
   @State private var breathing: Bool = false
+
+  private var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
 
   private var presentation: NovelTranslationProgressPresentation {
     NovelTranslationProgressPresentation(progress: progress, isActive: isActive)
@@ -677,6 +680,7 @@ struct NovelTranslationProgressRingModifier: ViewModifier {
   let isActive: Bool
   let shape: NovelTranslationProgressShape
   let tint: Color
+  var reduceMotionOverride: Bool? = nil
 
   private var insetShape: NovelTranslationProgressShape {
     if case .roundedRectangle(let radius) = shape { return .roundedRectangle(max(0, radius - inset)) }
@@ -686,7 +690,7 @@ struct NovelTranslationProgressRingModifier: ViewModifier {
   func body(content: Content) -> some View {
     content
       .overlay {
-        NovelTranslationProgressRing(progress: progress, lineWidth: 1.5, isActive: isActive, shape: insetShape, tint: tint)
+        NovelTranslationProgressRing(progress: progress, lineWidth: 1.5, isActive: isActive, shape: insetShape, tint: tint, reduceMotionOverride: reduceMotionOverride)
           .padding(inset)
           .allowsHitTesting(false)
           .accessibilityHidden(true)
@@ -696,8 +700,8 @@ struct NovelTranslationProgressRingModifier: ViewModifier {
 }
 
 extension View {
-  func translationProgressRing(progress: Double?, inset: CGFloat = 3, isActive: Bool = false, shape: NovelTranslationProgressShape = .automatic, tint: Color = STVTheme.accent) -> some View {
-    modifier(NovelTranslationProgressRingModifier(progress: progress, inset: inset, isActive: isActive, shape: shape, tint: tint))
+  func translationProgressRing(progress: Double?, inset: CGFloat = 3, isActive: Bool = false, shape: NovelTranslationProgressShape = .automatic, tint: Color = STVTheme.accent, reduceMotionOverride: Bool? = nil) -> some View {
+    modifier(NovelTranslationProgressRingModifier(progress: progress, inset: inset, isActive: isActive, shape: shape, tint: tint, reduceMotionOverride: reduceMotionOverride))
   }
 }
 

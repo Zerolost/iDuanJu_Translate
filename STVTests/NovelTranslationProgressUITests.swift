@@ -42,10 +42,9 @@ final class NovelTranslationProgressUITests: XCTestCase {
       Button {} label: {
         Label("翻译", systemImage: "character.book.closed")
           .frame(width: size.width, height: size.height)
-          .translationProgressRing(progress: progress, inset: 2, isActive: isActive, shape: shape)
+          .translationProgressRing(progress: progress, inset: 2, isActive: isActive, shape: shape, reduceMotionOverride: reduceMotion)
       }
       .buttonStyle(.plain)
-      .environment(\.accessibilityReduceMotion, reduceMotion)
     )
     return UIHostingController(rootView: content)
   }
