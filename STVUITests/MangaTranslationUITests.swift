@@ -41,19 +41,19 @@ final class MangaTranslationUITests: XCTestCase {
     readerButton.press(forDuration: 0.8)
     let status: XCUIElement = element("translation.settings.statusText")
     XCTAssertTrue(status.waitForExistence(timeout: 10))
-    XCTAssertEqual(app.staticTexts.matching(identifier: "translation.settings.statusText").count, 1)
+    XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "translation.settings.statusText").count, 1)
     let statusText: String = status.label
     XCTAssertFalse(statusText.isEmpty)
     XCTAssertEqual(statusText, "服务已连接")
-    XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", statusText)).count, 1)
-    let initialFrame: CGRect = element("translation.settings.statusBar").frame
+    XCTAssertEqual(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", statusText)).count, 1)
+    let initialFrame: CGRect = status.frame
     screenshot("translation-settings-single-status-top")
     let preview: XCUIElement = element("translation.preview.run")
     scrollTo(preview, useFirstScrollView: true, limit: 8)
     XCTAssertTrue(preview.isHittable)
-    XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", statusText)).count, 1)
+    XCTAssertEqual(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", statusText)).count, 1)
     XCTAssertEqual(preview.descendants(matching: .activityIndicator).count, 0)
-    let finalFrame: CGRect = element("translation.settings.statusBar").frame
+    let finalFrame: CGRect = status.frame
     XCTAssertEqual(initialFrame.minY, finalFrame.minY, accuracy: 1)
     XCTAssertEqual(initialFrame.height, finalFrame.height, accuracy: 1)
     screenshot("translation-settings-single-status-preview")
@@ -197,16 +197,22 @@ final class MangaTranslationUITests: XCTestCase {
       scrollView = useFirstScrollView ? app.scrollViews.firstMatch : nil
     }
     for _: Int in 0..<limit {
-      if let scrollView { scrollView.swipeUp() }
+      if let scrollView { drag(scrollView, upward: true) }
       else { app.swipeUp() }
       if target.isHittable { return }
     }
     for _: Int in 0..<(limit * 2) {
-      if let scrollView { scrollView.swipeDown() }
+      if let scrollView { drag(scrollView, upward: false) }
       else { app.swipeDown() }
       if target.isHittable { return }
     }
     XCTAssertTrue(target.isHittable, target.identifier)
+  }
+
+  private func drag(_ scrollView: XCUIElement, upward: Bool) {
+    let start: CGVector = CGVector(dx: 0.5, dy: upward ? 0.84 : 0.16)
+    let end: CGVector = CGVector(dx: 0.5, dy: upward ? 0.16 : 0.84)
+    scrollView.coordinate(withNormalizedOffset: start).press(forDuration: 0.05, thenDragTo: scrollView.coordinate(withNormalizedOffset: end))
   }
 
   private func openTranslationSettings() {
