@@ -646,7 +646,6 @@ struct PluginNovelDetailView: View {
                     .buttonStyle(PressScale())
                     .accessibilityIdentifier("novel.plugin.toc")
             }
-            }
         }
         .padding(.horizontal, 16)
     }
