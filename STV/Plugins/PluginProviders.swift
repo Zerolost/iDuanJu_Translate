@@ -1301,12 +1301,8 @@ struct JSMusicProvider: Sendable {
         }
     }
 
-    func playlists(limit: Int = 12) async -> (playlists: [MusicPlaylist], personalized: Bool) {
-        guard PluginRuntime.supportsCapability(pluginID, "playlists") else { return ([], false) }
-        guard let o = try? await PluginRuntime.call(pluginID, "playlists", ["limit": limit], timeout: 20) as? [String: Any] else { return ([], false) }
-        let personalized = (o["personalized"] as? Bool) ?? false
-        let arr = (o["items"] as? [[String: Any]]) ?? []
-        let list = arr.prefix(limit).compactMap { item -> MusicPlaylist? in
+    private func parsePlaylistItems(_ arr: [[String: Any]], limit: Int) -> [MusicPlaylist] {
+        arr.prefix(limit).compactMap { item -> MusicPlaylist? in
             let rid = PluginOut.s(item["id"], max: 120)
             let name = PluginOut.s(item["name"], max: 160)
             guard !rid.isEmpty, !name.isEmpty else { return nil }
@@ -1328,7 +1324,27 @@ struct JSMusicProvider: Sendable {
                 pluginId: pluginID
             )
         }
-        return (list, personalized)
+    }
+
+    func playlists(limit: Int = 12) async -> (playlists: [MusicPlaylist], personalized: Bool) {
+        guard PluginRuntime.supportsCapability(pluginID, "playlists") else { return ([], false) }
+        guard let o = try? await PluginRuntime.call(pluginID, "playlists", ["limit": limit], timeout: 20) as? [String: Any] else { return ([], false) }
+        let personalized = (o["personalized"] as? Bool) ?? false
+        let arr = (o["items"] as? [[String: Any]]) ?? []
+        return (parsePlaylistItems(arr, limit: limit), personalized)
+    }
+
+    func searchPlaylists(_ keyword: String, page: Int = 1, limit: Int = 16) async -> [MusicPlaylist] {
+        let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, PluginRuntime.supportsCapability(pluginID, "searchPlaylists") else { return [] }
+        guard let raw = try? await PluginRuntime.call(
+            pluginID,
+            "searchPlaylists",
+            ["keyword": q, "page": page, "limit": limit],
+            timeout: 18
+        ) else { return [] }
+        let arr = (raw as? [String: Any])?["items"] as? [[String: Any]] ?? (raw as? [[String: Any]]) ?? []
+        return parsePlaylistItems(arr, limit: limit)
     }
 
     func playlistDetail(id: String) async -> [MusicTrack] {

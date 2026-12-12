@@ -480,7 +480,19 @@ struct PlayerScreen: View {
             line: ep?.page ?? lineName,
             streamURL: co.chosen[i]?.url ?? ""
         )
-        return DanmakuOverlay(co: co, seriesId: series.seriesId, vid: vid, source: co.danmakuURL[i], pluginID: series.source.pluginID, pluginContext: ctx, landscape: landscape, laneTop: r.top, laneCount: r.rows, previewActive: previewActive)
+        return DanmakuOverlay(
+            co: co,
+            seriesId: series.seriesId,
+            vid: vid,
+            source: co.danmakuURL[i],
+            pluginID: series.source.pluginID,
+            pluginContext: ctx,
+            landscape: landscape,
+            laneTop: r.top,
+            laneCount: r.rows,
+            previewActive: previewActive,
+            playbackPaused: co.paused || co.waitingForMedia || co.pipActive
+        )
             .onAppear { if ins.top > stableSafeTop { stableSafeTop = ins.top } }
             .compatOnChange(of: ins.top) { newTop in if newTop > stableSafeTop { stableSafeTop = newTop } }
             .frame(width: full.width, height: full.height)

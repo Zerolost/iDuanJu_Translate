@@ -1,13 +1,22 @@
 import SwiftUI
 
-/// Standalone Yimeng-styled Music root tab (`发现 · 排行 · 典藏 · 曲库`), mounted directly in `RootTabView`'s
-/// bottom tab bar & iPad left navigation rail with 100% direct no-proxy upstream connections.
+/// Coda-inspired Music root tab (`推荐 · 探索 · 典藏 · 音乐库`), with dedicated iPad floating-sidebar
+/// two-column layout and crisp iPhone single-column layout. All upstream music logic stays untouched.
 struct MusicHomeView: View {
     enum SubTab: String, CaseIterable, Hashable {
-        case discover = "发现"
-        case charts = "排行"
+        case discover = "推荐"
+        case charts = "探索"
         case archive = "典藏"
-        case library = "曲库"
+        case library = "音乐库"
+
+        var icon: String {
+            switch self {
+            case .discover: return "house.fill"
+            case .charts: return "safari.fill"
+            case .archive: return "square.stack.fill"
+            case .library: return "music.note.list"
+            }
+        }
     }
 
     var isRootTab: Bool = true
@@ -15,6 +24,7 @@ struct MusicHomeView: View {
     init(isRootTab: Bool = true) {
         self.isRootTab = isRootTab
     }
+
     @Environment(\.colorScheme) var scheme
     @Environment(\.layoutMetrics) var layout
     @Environment(\.railLeadingInset) var railInset
@@ -37,11 +47,13 @@ struct MusicHomeView: View {
     @State var recPlaylistsPersonalized = false
     @State var fmTracks: [MusicTrack] = []
     @State var fmIsPersonalized = false
-    @State var fmSourceLabel = "私人 FM"
+    @State var fmSourceLabel = "私人漫游"
     @State var loadingFM = false
+    @State var activeMoodID: String? = nil
     @State var heroIndex = 0
     @State var loadingCharts = false
     @State var openedChart: MusicChart?
+
     struct YueqianPayload: Identifiable {
         let id = UUID()
         let track: MusicTrack
@@ -51,6 +63,7 @@ struct MusicHomeView: View {
 
     @State var searchText = ""
     @State var searchResults: [MusicTrack] = []
+    @State var searchPlaylists: [MusicPlaylist] = []
     @State var searching = false
     @State var presentedYueqian: YueqianPayload?
     @State var yueqianHook: String = "谁都只得那双手 靠拥抱亦难任你拥有"
@@ -68,13 +81,16 @@ struct MusicHomeView: View {
     @State var cookieDraft = ""
     @State var openedPlaylist: MusicPlaylist?
 
-    var pad: CGFloat { layout.pagePadding }
+    var pad: CGFloat { layout.useRail ? 24 : 20 }
+    var isWideLayout: Bool { layout.useRail && layout.width >= 760 }
+    var mainContentWidth: CGFloat { max(320, layout.width - railInset) }
 
     var body: some View {
         ZStack(alignment: .top) {
-            YMTheme.base(scheme)
+            CodaTheme.canvas(scheme)
                 .padding(.leading, -railInset)
                 .ignoresSafeArea()
+
             if let cover = player.currentTrack?.coverURL.nilIfEmpty ?? charts.first?.coverURLs.first {
                 MusicHomeAmbientBackdrop(coverURL: cover, isDark: scheme == .dark)
                     .equatable()
@@ -83,63 +99,21 @@ struct MusicHomeView: View {
                     .allowsHitTesting(false)
             }
 
-            VStack(spacing: 0) {
-                if !isRootTab {
-                    HStack(spacing: 12) {
-                        Button { dismiss() } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(YMTheme.fg(scheme))
-                                .frame(width: 38, height: 38)
-                                .ymControlSurface(Circle(), floating: true)
-                        }
-                        .buttonStyle(GlassPress())
-                        Text("音乐")
-                            .font(.system(size: 20, weight: .heavy))
-                            .foregroundStyle(YMTheme.fg(scheme))
-                        Spacer()
-                    }
-                    .padding(.horizontal, pad)
-                    .padding(.top, 8)
-                    .padding(.bottom, 2)
-                }
-
-                // Yimeng signature DoodleTabs directly at top (zero double top bar)
-                HStack(spacing: 10) {
-                    YMDoodleTabs(items: SubTab.allCases, selection: $subTab) { $0.rawValue }
-                    Spacer(minLength: 4)
-                    Button { Router.push(.musicSettings) } label: {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(YMTheme.secondary(scheme))
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(YMTheme.fill(scheme)))
-                    }
-                    .buttonStyle(GlassPress())
-                    .accessibilityLabel("音乐与音源设置")
-                }
-                .padding(.horizontal, pad)
-                .padding(.top, isRootTab ? 10 : 6)
-                .padding(.bottom, 6)
-
-                Group {
-                    switch subTab {
-                    case .discover: discoverScroll
-                    case .charts: chartsScroll
-                    case .archive: archiveStage
-                    case .library: libraryScroll
-                    }
-                }
+            if isWideLayout {
+                iPadUnifiedShell
+            } else {
+                compactColumnShell
             }
 
             if let toastText {
                 Text(toastText)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(scheme == .dark ? .black : .white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Capsule().fill(scheme == .dark ? YMTheme.lime : Color.black))
-                    .padding(.top, 52)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(CodaTheme.onPrimaryCTA(scheme))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(Capsule().fill(CodaTheme.primaryCTA(scheme)))
+                    .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+                    .padding(.top, 54)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
@@ -232,7 +206,7 @@ struct MusicHomeView: View {
                         .font(.system(size: 13, design: .monospaced))
                         .frame(height: 120)
                         .padding(8)
-                        .background(YMTheme.fill(scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(CodaTheme.fill(scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     HStack(spacing: 12) {
                         Button("清除") {
                             store.setSourceCookie(src.id, cookie: nil)
@@ -240,16 +214,16 @@ struct MusicHomeView: View {
                             showToast("已清除本机 Cookie")
                         }
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(YMTheme.fill(scheme), in: Capsule())
+                        .background(CodaTheme.fill(scheme), in: Capsule())
                         Button("保存") {
                             store.setSourceCookie(src.id, cookie: cookieDraft)
                             editingCookieSource = nil
                             showToast("已保存至本机存储")
                         }
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(scheme == .dark ? .black : .white)
+                        .foregroundStyle(CodaTheme.onPrimaryCTA(scheme))
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(Capsule().fill(YMTheme.fg(scheme)))
+                        .background(Capsule().fill(CodaTheme.primaryCTA(scheme)))
                     }
                     Spacer()
                 }
@@ -267,7 +241,239 @@ struct MusicHomeView: View {
         }
     }
 
-    // MARK: - 1. 发现 (Discover: Quick Search + Hero + 今日乐签 + 每日推荐 + 私人 FM + 最近常听)
+    // MARK: - Responsive Shells (iPad Unified Top Bar + Full-Width Canvas vs. iPhone Compact Column)
+
+    private var iPadUnifiedShell: some View {
+        VStack(spacing: 0) {
+            // Single sleek Coda × iDuanJu top bar — eliminates double sidebar next to host GlassNavigationRail
+            HStack(spacing: 12) {
+                if !isRootTab {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(CodaTheme.accent)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(CodaTheme.fill(scheme)))
+                    }
+                    .buttonStyle(PressScale(scale: 0.92))
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(subTab.rawValue)
+                        .font(.system(size: 28, weight: .bold))
+                        .foregroundStyle(CodaTheme.fg(scheme))
+                        .lineLimit(1)
+                    if !catalogSources.isEmpty && mainContentWidth >= 860 {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(CodaTheme.accent)
+                                .frame(width: 6, height: 6)
+                            Text("\(catalogSources.count) 源")
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(CodaTheme.secondary(scheme))
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(Capsule().fill(CodaTheme.fill(scheme)))
+                    }
+                }
+
+                // Centered Coda segmented capsule
+                HStack(spacing: 4) {
+                    ForEach(SubTab.allCases, id: \.self) { tab in
+                        let selected = subTab == tab
+                        Button {
+                            withAnimation(DS.motion(.easeOut(duration: 0.18), reduce: reduceMotion)) {
+                                subTab = tab
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: tab.icon)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(selected ? CodaTheme.accent : CodaTheme.secondary(scheme))
+                                Text(tab.rawValue)
+                                    .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                                    .foregroundStyle(selected ? CodaTheme.fg(scheme) : CodaTheme.secondary(scheme))
+                            }
+                            .padding(.horizontal, 13)
+                            .frame(height: 32)
+                            .background(
+                                Capsule()
+                                    .fill(selected ? CodaTheme.surface(scheme) : Color.clear)
+                                    .shadow(color: selected ? .black.opacity(scheme == .dark ? 0.34 : 0.08) : .clear, radius: 5, y: 2)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background(
+                    Capsule()
+                        .fill(CodaTheme.fill(scheme))
+                        .overlay(Capsule().strokeBorder(CodaTheme.divider(scheme), lineWidth: 0.5))
+                )
+                .padding(.leading, 4)
+
+                Spacer(minLength: 8)
+
+                // Compact music-only search field (distinct from host top-left global search orb)
+                codaSearchField(compact: true)
+                    .frame(minWidth: 138, maxWidth: mainContentWidth >= 1060 ? 280 : 210)
+
+                // Quick Favorites shortcut
+                Button {
+                    withAnimation(DS.motion(.easeOut(duration: 0.18), reduce: reduceMotion)) {
+                        subTab = .library
+                        librarySegment = 0
+                    }
+                } label: {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(CodaTheme.heart)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(CodaTheme.fill(scheme)))
+                }
+                .buttonStyle(PressScale(scale: 0.92))
+                .accessibilityLabel("我喜欢的音乐")
+
+                if let yTrack = yueqianTrack {
+                    Button {
+                        presentedYueqian = YueqianPayload(
+                            track: yTrack,
+                            coverURL: resolvedCover(for: yTrack),
+                            hook: yueqianHook
+                        )
+                    } label: {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(CodaTheme.accent)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(CodaTheme.fill(scheme)))
+                    }
+                    .buttonStyle(PressScale(scale: 0.92))
+                    .accessibilityLabel("今日乐签")
+                }
+
+                Button { Router.push(.musicSettings) } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(CodaTheme.accent)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(CodaTheme.fill(scheme)))
+                }
+                .buttonStyle(PressScale(scale: 0.92))
+                .accessibilityLabel("音乐与音源设置")
+            }
+            .padding(.horizontal, pad)
+            .padding(.top, 10)
+            .padding(.bottom, 10)
+
+            activeSubTabContent
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var compactColumnShell: some View {
+        VStack(spacing: 0) {
+            // Clean Coda iPhone Top Bar: Bold Title + Settings button
+            HStack(spacing: 10) {
+                if !isRootTab {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(CodaTheme.accent)
+                            .frame(width: 36, height: 36)
+                            .codaGlassSurface(Circle())
+                    }
+                    .buttonStyle(PressScale(scale: 0.92))
+                }
+
+                Text(subTab.rawValue)
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundStyle(CodaTheme.fg(scheme))
+
+                Spacer(minLength: 8)
+
+                if let yTrack = yueqianTrack, subTab == .discover {
+                    Button {
+                        presentedYueqian = YueqianPayload(
+                            track: yTrack,
+                            coverURL: resolvedCover(for: yTrack),
+                            hook: yueqianHook
+                        )
+                    } label: {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(CodaTheme.accent)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(CodaTheme.fill(scheme)))
+                    }
+                    .buttonStyle(PressScale(scale: 0.92))
+                    .accessibilityLabel("今日乐签")
+                }
+
+                Button { Router.push(.musicSettings) } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(CodaTheme.accent)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(CodaTheme.fill(scheme)))
+                }
+                .buttonStyle(PressScale(scale: 0.92))
+                .accessibilityLabel("音乐与音源设置")
+            }
+            .padding(.horizontal, pad)
+            .padding(.top, isRootTab ? 8 : 6)
+            .padding(.bottom, 10)
+
+            // Sleek Coda pill switcher (zero doodle scribble circles)
+            HStack(spacing: 6) {
+                ForEach(SubTab.allCases, id: \.self) { tab in
+                    let selected = subTab == tab
+                    Button {
+                        withAnimation(DS.motion(.easeOut(duration: 0.18), reduce: reduceMotion)) {
+                            subTab = tab
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(selected ? CodaTheme.accent : CodaTheme.secondary(scheme))
+                            Text(tab.rawValue)
+                                .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? CodaTheme.fg(scheme) : CodaTheme.secondary(scheme))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 34)
+                        .background(
+                            Capsule()
+                                .fill(selected ? CodaTheme.surface(scheme) : Color.clear)
+                                .shadow(color: selected ? .black.opacity(scheme == .dark ? 0.30 : 0.08) : .clear, radius: 5, y: 2)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(Capsule().fill(CodaTheme.fill(scheme)))
+            .padding(.horizontal, pad)
+            .padding(.bottom, 8)
+
+            activeSubTabContent
+        }
+    }
+
+    @ViewBuilder
+    private var activeSubTabContent: some View {
+        switch subTab {
+        case .discover: discoverScroll
+        case .charts: chartsScroll
+        case .archive: archiveStage
+        case .library: libraryScroll
+        }
+    }
+
+    // MARK: - Data Computed Helpers (Unchanged Business Logic)
 
     struct MusicCatalogEntry: Identifiable, Hashable {
         let id: String
@@ -301,8 +507,8 @@ struct MusicHomeView: View {
     var searchPlaceholderText: String {
         var names = catalogSources.map(\.name)
         if !store.nasConfigs.isEmpty { names.append("个人 NAS") }
-        if names.isEmpty { return "请先安装音乐插件或导入 MusicFree" }
-        return names.count > 1 ? "聚合搜歌（\(names.joined(separator: " / "))）" : "搜歌（\(names[0])）"
+        if names.isEmpty { return "搜索歌曲、歌手或专辑" }
+        return names.count > 1 ? "聚合搜索（\(names.prefix(3).joined(separator: " / "))）" : "搜索 \(names[0]) 歌曲、歌手、专辑"
     }
 
     var heroTracks: [MusicTrack] {
@@ -331,13 +537,12 @@ struct MusicHomeView: View {
     }
 
     var yueqianTrack: MusicTrack? {
-        let base = store.favorites.first(where: { !$0.coverURL.isEmpty })
+        store.favorites.first(where: { !$0.coverURL.isEmpty })
             ?? store.recents.first(where: { !$0.coverURL.isEmpty })
             ?? dailyTracks.first(where: { !$0.coverURL.isEmpty })
             ?? visibleCharts.first?.tracks.first
             ?? store.favorites.first
             ?? store.recents.first
-        return base
     }
 
     func resolvedCover(for track: MusicTrack) -> String {
@@ -350,764 +555,640 @@ struct MusicHomeView: View {
         return visibleCharts.first?.coverURLs.first ?? ""
     }
 
+    // MARK: - 1. 推荐 (Coda Home: Featured Flowing Cards + 3-Row Track Matrix + Mood Scenes + Cover Shelves)
+
     var discoverScroll: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                // Multi-source instant search bar (client-side parallel search)
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(YMTheme.secondary(scheme))
-                    TextField(
-                        "",
-                        text: $searchText,
-                        prompt: Text(searchPlaceholderText).foregroundColor(YMTheme.secondary(scheme))
-                    )
-                    .font(.system(size: 14.5))
-                    .foregroundStyle(YMTheme.fg(scheme))
-                    .submitLabel(.search)
-                    .onSubmit { Task { await runSearch() } }
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                            searchResults = []
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(YMTheme.secondary(scheme))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Button {
-                        Task { await runSearch() }
-                    } label: {
-                        Text(searching ? "搜…" : "搜索")
-                            .font(.system(size: 12.5, weight: .bold))
-                            .foregroundStyle(scheme == .dark ? .black : .white)
-                            .padding(.horizontal, 12)
-                            .frame(height: 28)
-                            .background(Capsule().fill(YMTheme.fg(scheme)))
-                    }
-                    .buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: 26) {
+                if !isWideLayout {
+                    codaSearchField(compact: false)
+                        .padding(.horizontal, pad)
+                        .padding(.top, 4)
                 }
-                .padding(.horizontal, 14)
-                .frame(height: 44)
-                .background(Capsule().fill(YMTheme.fill(scheme)))
-                .overlay(
-                    Capsule().strokeBorder(
-                        YMTheme.dashBorder(scheme),
-                        style: StrokeStyle(lineWidth: 1.0, lineCap: .round, dash: [5.5, 3.8])
-                    )
-                )
 
-                if !searchResults.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("聚合搜索结果（\(searchResults.count)）")
-                                .font(.system(size: 16, weight: .bold))
-                            Spacer()
-                            Button("清空") { searchResults = []; searchText = "" }
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(YMTheme.secondary(scheme))
-                        }
-                        ForEach(searchResults.prefix(20)) { t in
-                            MusicTrackRow(track: t, isCurrent: player.currentTrack?.id == t.id) {
-                                player.play(track: t, in: searchResults, openFull: false)
+                if !searchResults.isEmpty || !searchPlaylists.isEmpty {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if !searchPlaylists.isEmpty {
+                            VStack(alignment: .leading, spacing: 12) {
+                                CodaSectionHeader("相关歌单", subtitle: "在线找到 \(searchPlaylists.count) 个歌单", trailing: {
+                                    if searchResults.isEmpty {
+                                        Button("清空") {
+                                            searchResults = []
+                                            searchPlaylists = []
+                                            searchText = ""
+                                        }
+                                        .font(.system(size: 13.5, weight: .medium))
+                                        .foregroundStyle(CodaTheme.accent)
+                                    }
+                                })
+                                .padding(.horizontal, pad)
+
+                                let cardSide: CGFloat = isWideLayout ? 154 : 136
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    LazyHStack(alignment: .top, spacing: 14) {
+                                        ForEach(searchPlaylists) { pl in
+                                            codaPlaylistCoverCard(pl, side: cardSide)
+                                        }
+                                    }
+                                    .padding(.horizontal, pad)
+                                }
                             }
+                        }
+
+                        if !searchResults.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                CodaSectionHeader("聚合搜索结果", subtitle: "共 \(searchResults.count) 首", trailing: {
+                                    Button("清空") {
+                                        searchResults = []
+                                        searchPlaylists = []
+                                        searchText = ""
+                                    }
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(CodaTheme.accent)
+                                })
+                                LazyVStack(spacing: 0) {
+                                    ForEach(searchResults.prefix(30)) { t in
+                                        MusicTrackRow(track: t, isCurrent: player.currentTrack?.id == t.id) {
+                                            player.play(track: t, in: searchResults, openFull: false)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, pad)
                         }
                     }
                 } else if catalogSources.isEmpty {
-                    let activeLX = lxStore.sources.filter(\.enabled)
-                    VStack(spacing: 16) {
-                        Image(systemName: activeLX.isEmpty ? "music.note.list" : "waveform.badge.magnifyingglass")
-                            .font(.system(size: 34, weight: .semibold))
-                            .foregroundStyle(YMTheme.accent(scheme))
-                            .frame(width: 68, height: 68)
-                            .background(Circle().fill(YMTheme.fill(scheme)))
-                        VStack(spacing: 6) {
-                            Text(activeLX.isEmpty ? "暂未安装音乐插件" : "已导入洛雪音源，还需曲库插件")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundStyle(YMTheme.fg(scheme))
-                            Text(
-                                activeLX.isEmpty
-                                    ? "App 保持纯净，不内置第三方在线音乐平台。可导入外部音乐插件（.idjplugin）、社区 MusicFree 插件（.js / 订阅），或连接个人 NAS 与洛雪音源。"
-                                    : "已启用「\(activeLX.map(\.name).joined(separator: "、"))」。洛雪 .js 仅负责音频直链解析，不含搜索与榜单；导入任意 .idjplugin 或 MusicFree 插件即可搜歌看榜并自动联动。"
-                            )
-                                .font(.system(size: 13))
-                                .foregroundStyle(YMTheme.secondary(scheme))
-                                .multilineTextAlignment(.center)
-                                .lineSpacing(4)
-                        }
-                        HStack(spacing: 8) {
-                            Button {
-                                Router.push(.plugins)
-                            } label: {
-                                Text("插件管理")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(scheme == .dark ? .black : .white)
-                                    .padding(.horizontal, 14)
-                                    .frame(height: 36)
-                                    .background(Capsule().fill(YMTheme.fg(scheme)))
-                            }
-                            .buttonStyle(GlassPress())
-                            Button {
-                                showImportMF = true
-                            } label: {
-                                Text("导入 MusicFree")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(YMTheme.fg(scheme))
-                                    .padding(.horizontal, 14)
-                                    .frame(height: 36)
-                                    .background(Capsule().fill(YMTheme.fill(scheme)))
-                            }
-                            .buttonStyle(GlassPress())
-                            Button {
-                                showAddNASSheet = true
-                            } label: {
-                                Text("连接 NAS")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(YMTheme.fg(scheme))
-                                    .padding(.horizontal, 14)
-                                    .frame(height: 36)
-                                    .background(Capsule().fill(YMTheme.fill(scheme)))
-                            }
-                            .buttonStyle(GlassPress())
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 32)
-                    .padding(.horizontal, 20)
-                    .ymCard(radius: 22)
-
-                    if !store.nasTracks.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("个人 NAS 曲库（\(store.nasTracks.count)）")
-                                    .font(.system(size: 17, weight: .bold))
-                                Spacer()
-                                Button("查看全部 ›") { subTab = .library; librarySegment = 2 }
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(YMTheme.secondary(scheme))
-                            }
-                            VStack(spacing: 4) {
-                                ForEach(Array(store.nasTracks.prefix(6).enumerated()), id: \.element.id) { idx, t in
-                                    MusicTrackRow(rank: idx + 1, track: t, list: store.nasTracks)
-                                }
-                            }
-                        }
-                    }
-
-                    if !store.recents.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("最近播放")
-                                .font(.system(size: 19, weight: .bold))
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 12) {
-                                    ForEach(store.recents.prefix(10)) { t in
-                                        Button {
-                                            player.play(track: t, in: store.recents)
-                                        } label: {
-                                            VStack(alignment: .leading, spacing: 6) {
-                                                YMCoverImage(url: t.coverURL, corner: 12)
-                                                    .frame(width: 124, height: 124)
-                                                Text(t.title)
-                                                    .font(.system(size: 13.5, weight: .semibold))
-                                                    .foregroundStyle(YMTheme.fg(scheme))
-                                                    .lineLimit(1)
-                                                    .truncationMode(.middle)
-                                                Text(t.artist)
-                                                    .font(.system(size: 12))
-                                                    .foregroundStyle(YMTheme.secondary(scheme))
-                                                    .lineLimit(1)
-                                            }
-                                            .frame(width: 124)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    codaEmptySourcesView
+                        .padding(.horizontal, pad)
                 } else {
-                    // Swipeable Hero Spotlight Carousel (left/right swipe across up to 5 picks)
-                    if !heroTracks.isEmpty {
-                        heroCarousel(heroTracks)
-                    } else if loadingCharts {
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .fill(YMTheme.fill(scheme))
-                            .frame(height: 184)
-                            .overlay { ProgressView().tint(YMTheme.accent(scheme)) }
-                    }
+                    // 1) 专属精选推荐 — Coda Tall Flowing Gradient & Cover-Melt Featured Cards
+                    VStack(alignment: .leading, spacing: 14) {
+                        CodaSectionHeader("专属精选推荐")
+                            .padding(.horizontal, pad)
 
-                    // 暖纸撕边「今日乐签」 (YueqianHomeTicket)
-                    if let yTrack = yueqianTrack {
-                        Button {
-                            presentedYueqian = YueqianPayload(
-                                track: yTrack,
-                                coverURL: resolvedCover(for: yTrack),
-                                hook: yueqianHook
-                            )
-                        } label: {
-                            yueqianTicket(yTrack)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 14) {
+                                let cardW: CGFloat = isWideLayout ? 232 : 206
+                                let cardH: CGFloat = isWideLayout ? 308 : 276
+                                let dailyCover = dailyTracks.first?.coverURL ?? heroTracks.first?.coverURL ?? ""
+                                let dailyDesc = dailyTracks.prefix(3).map(\.title).joined(separator: "、")
+
+                                // Card 1: 每日推荐
+                                CodaFeaturedCard(
+                                    badgeText: dailyIsPersonalized ? "私人日推" : "每日推荐",
+                                    badgeSymbol: "calendar",
+                                    headline: "每日推荐",
+                                    caption: dailyIsPersonalized ? "根据你的口味每天更新" : "今日多源精选混排",
+                                    detail: dailyDesc.isEmpty ? "30 首为你挑选的今日曲目" : dailyDesc,
+                                    style: dailyCover.isEmpty
+                                        ? .mix(palette: CodaTheme.limeMixPalette, variant: 0)
+                                        : .cover(url: dailyCover, fallbackPalette: CodaTheme.limeMixPalette),
+                                    width: cardW,
+                                    height: cardH,
+                                    onTap: { Router.push(.musicDailyRec(dailyTracks)) },
+                                    onPlay: {
+                                        if let first = dailyTracks.first {
+                                            player.play(track: first, in: dailyTracks, openFull: false)
+                                        }
+                                    }
+                                )
+
+                                // Card 2: 私人漫游 (FM)
+                                CodaFeaturedCard(
+                                    badgeText: fmIsPersonalized ? "私人漫游" : "电台漫游",
+                                    badgeSymbol: "dot.radiowaves.left.and.right",
+                                    headline: "私人漫游",
+                                    caption: "随心探索 · 无缝切歌",
+                                    detail: fmTracks.first.map { "\($0.title) · \($0.primaryArtistName)" } ?? "直连多源探索你的专属电台",
+                                    style: .mix(palette: CodaTheme.oceanMixPalette, variant: 1),
+                                    width: cardW,
+                                    height: cardH,
+                                    onTap: { triggerPersonalFM() },
+                                    onPlay: { triggerPersonalFM() }
+                                )
+
+                                // Card 3: 心动模式 / 我喜欢的音乐
+                                CodaFeaturedCard(
+                                    badgeText: "音乐库",
+                                    badgeSymbol: "heart.fill",
+                                    headline: "心动模式",
+                                    caption: "只听喜欢的",
+                                    detail: store.favorites.isEmpty
+                                        ? "红心收藏后开启你的专属循环"
+                                        : "已收藏 \(store.favorites.count) 首 · \(store.favorites.prefix(2).map(\.title).joined(separator: "、"))",
+                                    style: .mix(palette: CodaTheme.heartMixPalette, variant: 2),
+                                    width: cardW,
+                                    height: cardH,
+                                    onTap: {
+                                        if let first = store.favorites.first {
+                                            player.play(track: first, in: store.favorites, openFull: false)
+                                        } else {
+                                            subTab = .library
+                                            librarySegment = 0
+                                        }
+                                    },
+                                    onPlay: {
+                                        if !store.favorites.isEmpty {
+                                            let shuf = store.favorites.shuffled()
+                                            player.play(track: shuf[0], in: shuf, openFull: false)
+                                        } else if let first = dailyTracks.first ?? visibleCharts.first?.tracks.first {
+                                            player.play(track: first, in: dailyTracks.isEmpty ? (visibleCharts.first?.tracks ?? [first]) : dailyTracks, openFull: false)
+                                        } else {
+                                            subTab = .library
+                                            librarySegment = 0
+                                        }
+                                    }
+                                )
+
+                                // Extra platform radar / chart featured cards
+                                ForEach(Array(visibleCharts.prefix(3).enumerated()), id: \.element.id) { idx, chart in
+                                    let p = CodaTheme.palette(forName: chart.displaySourceLabel)
+                                    let topNames = chart.previewTracks.prefix(3).map(\.title).joined(separator: "、")
+                                    CodaFeaturedCard(
+                                        badgeText: chart.displaySourceLabel,
+                                        badgeSymbol: "chart.line.uptrend.xyaxis",
+                                        headline: chart.name,
+                                        caption: chart.updatedLabel,
+                                        detail: topNames.isEmpty ? "实时热门趋势榜单" : topNames,
+                                        style: (chart.coverURLs.first?.isEmpty == false && idx % 2 == 1)
+                                            ? .cover(url: chart.coverURLs.first ?? "", fallbackPalette: p)
+                                            : .mix(palette: p, variant: idx + 3),
+                                        width: cardW,
+                                        height: cardH,
+                                        onTap: { Router.push(.musicChart(chart)) },
+                                        onPlay: chart.tracks.first.map { first in
+                                            { player.play(track: first, in: chart.tracks, openFull: false) }
+                                        }
+                                    )
+                                }
+                            }
+                            .padding(.horizontal, pad)
                         }
-                        .buttonStyle(.plain)
+                        .codaCompatScrollClipDisabled()
                     }
 
-                    // 每日推荐 + 私人 FM (Yimeng dashed cards)
-                    HStack(spacing: 12) {
-                        dailyMixCard
-                        fmCard
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-
-                    // 推荐歌单 (横向精选/个性推荐歌单卡片流)
-                    if !visibleRecommendedPlaylists.isEmpty {
+                    // 2) 为你推荐 — Coda 3-Row Horizontal Track Matrix
+                    let recSongs = dailyTracks.isEmpty ? visibleCharts.flatMap(\.tracks) : dailyTracks
+                    if !recSongs.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            HStack(alignment: .firstTextBaseline) {
-                                HStack(spacing: 6) {
-                                    YMDoodleSparkle()
-                                        .fill(YMTheme.accent(scheme))
-                                        .frame(width: 11, height: 11)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text("推荐歌单")
-                                                .font(.system(size: 19, weight: .bold))
-                                            if recPlaylistsPersonalized {
-                                                Text("个性")
-                                                    .font(.system(size: 9.5, weight: .black))
-                                                    .foregroundStyle(scheme == .dark ? .black : .white)
-                                                    .padding(.horizontal, 5)
-                                                    .padding(.vertical, 1.5)
-                                                    .background(Capsule().fill(YMTheme.accent(scheme)))
+                            CodaSectionHeader(
+                                dailyIsPersonalized ? "根据你喜爱的歌曲推荐" : "为你精选歌曲",
+                                showChevron: true,
+                                onTapTitle: { Router.push(.musicDailyRec(recSongs)) }
+                            )
+                            .padding(.horizontal, pad)
+
+                            let colWidth: CGFloat = {
+                                let avail = mainContentWidth - pad * 2
+                                if isWideLayout {
+                                    // Full-width iPad canvas fits 3 crisp columns on >=860pt, 2 on narrower split
+                                    let targetCols: CGFloat = avail >= 860 ? 3 : 2
+                                    return floor((avail - 20 * (targetCols - 1)) / targetCols)
+                                }
+                                return max(280, min(344, avail - 24))
+                            }()
+                            let capped = Array(recSongs.prefix(15))
+                            let columns = stride(from: 0, to: capped.count, by: 3).map {
+                                Array(capped[$0..<min($0 + 3, capped.count)])
+                            }
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                LazyHStack(alignment: .top, spacing: 20) {
+                                    ForEach(Array(columns.enumerated()), id: \.offset) { _, group in
+                                        VStack(spacing: 0) {
+                                            ForEach(group) { track in
+                                                MusicTrackRow(
+                                                    track: track,
+                                                    isCurrent: player.currentTrack?.id == track.id,
+                                                    dense: true,
+                                                    showDivider: false
+                                                ) {
+                                                    player.play(track: track, in: recSongs, openFull: false)
+                                                }
                                             }
                                         }
-                                        YMScribbleUnderline()
-                                            .stroke(YMTheme.accent(scheme).opacity(0.68), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                                            .frame(width: 30, height: 4)
+                                        .frame(width: colWidth)
                                     }
                                 }
-                                Spacer()
+                                .padding(.horizontal, pad)
+                            }
+                        }
+                    }
+
+                    // 3) 听歌模式 — Coda Listening Scenes Blurred Panel + Square Mood Tiles
+                    VStack(alignment: .leading, spacing: 12) {
+                        CodaSectionHeader("听歌模式", subtitle: "按当下氛围一键开启场景电台")
+                            .padding(.horizontal, pad)
+
+                        let moods = CodaMoodTileSpec.curated
+                        Group {
+                            if isWideLayout {
+                                // Responsive 7×2 grid fills 100% of the wide mood panel in both iPad Portrait & Landscape
+                                LazyVGrid(
+                                    columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 7),
+                                    spacing: 10
+                                ) {
+                                    ForEach(moods) { mood in
+                                        CodaListeningModeCard(
+                                            spec: mood,
+                                            side: 104,
+                                            flexibleWidth: true,
+                                            isCurrent: activeMoodID == mood.id,
+                                            isPlaying: player.isPlaying
+                                        ) {
+                                            triggerMoodScene(mood)
+                                        }
+                                    }
+                                }
+                                .padding(14)
+                            } else {
+                                let tileSide: CGFloat = 94
+                                let pairs = stride(from: 0, to: moods.count, by: 2).map {
+                                    Array(moods[$0..<min($0 + 2, moods.count)])
+                                }
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    LazyHStack(spacing: 10) {
+                                        ForEach(Array(pairs.enumerated()), id: \.offset) { _, col in
+                                            VStack(spacing: 10) {
+                                                ForEach(col) { mood in
+                                                    CodaListeningModeCard(
+                                                        spec: mood,
+                                                        side: tileSide,
+                                                        isCurrent: activeMoodID == mood.id,
+                                                        isPlaying: player.isPlaying
+                                                    ) {
+                                                        triggerMoodScene(mood)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 14)
+                                }
+                            }
+                        }
+                        .background {
+                            ZStack {
+                                Color(red: 0.13, green: 0.14, blue: 0.18)
+                                if let cover = player.currentTrack?.coverURL.nilIfEmpty ?? heroTracks.first?.coverURL {
+                                    CoverBackdrop(url: cover)
+                                        .blur(radius: 36)
+                                        .opacity(0.65)
+                                }
+                                Color.black.opacity(0.36)
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        }
+                        .padding(.horizontal, max(12, pad - 8))
+                    }
+
+                    // 4) 推荐歌单 — Coda 20pt Rounded Cover Shelf
+                    if !visibleRecommendedPlaylists.isEmpty {
+                        VStack(alignment: .leading, spacing: 14) {
+                            CodaSectionHeader(
+                                recPlaylistsPersonalized ? "个性推荐歌单" : "精选歌单",
+                                showChevron: true,
+                                onTapTitle: { subTab = .charts }
+                            ) {
                                 Button {
                                     Task { await reloadCharts(force: true) }
                                 } label: {
                                     Label("换一批", systemImage: "arrow.clockwise")
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(YMTheme.secondary(scheme))
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(CodaTheme.secondary(scheme))
                                 }
                                 .buttonStyle(.plain)
                             }
+                            .padding(.horizontal, pad)
+
+                            let cardSide: CGFloat = isWideLayout ? 166 : 148
                             ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 12) {
+                                LazyHStack(alignment: .top, spacing: 14) {
                                     ForEach(visibleRecommendedPlaylists) { pl in
-                                        Button {
-                                            Router.push(.musicPlaylist(pl))
-                                        } label: {
-                                            VStack(alignment: .leading, spacing: 6) {
-                                                ZStack(alignment: .bottomLeading) {
-                                                    YMCoverImage(url: pl.displayCoverURL, corner: 14)
-                                                        .frame(width: 136, height: 136)
-                                                    LinearGradient(
-                                                        colors: [.clear, .black.opacity(0.62)],
-                                                        startPoint: .center,
-                                                        endPoint: .bottom
-                                                    )
-                                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                                    HStack(spacing: 4) {
-                                                        if let badge = pl.playCountText, !badge.isEmpty {
-                                                            Text(badge)
-                                                                .font(.system(size: 10, weight: .bold))
-                                                                .foregroundStyle(.white)
-                                                                .padding(.horizontal, 6)
-                                                                .padding(.vertical, 2)
-                                                                .background(Capsule().fill(Color.black.opacity(0.55)))
-                                                        }
-                                                        Spacer(minLength: 2)
-                                                        if let src = pl.source {
-                                                            Text(src.label)
-                                                                .font(.system(size: 9.5, weight: .bold))
-                                                                .foregroundStyle(.black)
-                                                                .padding(.horizontal, 5)
-                                                                .padding(.vertical, 2)
-                                                                .background(Capsule().fill(YMTheme.lime))
-                                                        }
-                                                    }
-                                                    .padding(7)
-                                                }
-                                                .frame(width: 136, height: 136)
-                                                Text(pl.name)
-                                                    .font(.system(size: 13, weight: .semibold))
-                                                    .foregroundStyle(YMTheme.fg(scheme))
-                                                    .lineLimit(2)
-                                                    .multilineTextAlignment(.leading)
-                                                    .frame(width: 136, alignment: .leading)
-                                            }
-                                            .frame(width: 136, alignment: .topLeading)
-                                        }
-                                        .buttonStyle(.plain)
+                                        codaPlaylistCoverCard(pl, side: cardSide)
                                     }
                                 }
+                                .padding(.horizontal, pad)
                             }
                         }
                     }
 
-                    // 为你推荐 (首页直出 4 首推荐歌曲预览)
-                    if !dailyTracks.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(alignment: .firstTextBaseline) {
-                                HStack(spacing: 6) {
-                                    YMDoodleSparkle()
-                                        .fill(YMTheme.accent(scheme))
-                                        .frame(width: 11, height: 11)
-                                    Text(dailyIsPersonalized ? "为你推荐" : "今日精选推荐")
-                                        .font(.system(size: 19, weight: .bold))
-                                }
-                                Spacer()
-                                Button("查看全部 \(dailyTracks.count) 首 ›") {
-                                    Router.push(.musicDailyRec(dailyTracks))
-                                }
-                                .font(.system(size: 13))
-                                .foregroundStyle(YMTheme.secondary(scheme))
-                            }
-                            VStack(spacing: 4) {
-                                ForEach(Array(dailyTracks.prefix(4).enumerated()), id: \.element.id) { idx, t in
-                                    MusicTrackRow(rank: idx + 1, track: t, list: dailyTracks)
-                                }
-                            }
-                        }
-                    }
-
-                    // 权威榜单速览（严格仅展示已启用音源的榜单）
+                    // 5) 排行榜速览
                     if !visibleCharts.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(alignment: .firstTextBaseline) {
-                                HStack(spacing: 6) {
-                                    YMDoodleSparkle()
-                                        .fill(YMTheme.accent(scheme))
-                                        .frame(width: 11, height: 11)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(catalogSources.count > 1 ? "权威多源榜单" : "\(catalogSources.first?.name ?? "音乐")实时榜单")
-                                            .font(.system(size: 19, weight: .bold))
-                                        YMScribbleUnderline()
-                                            .stroke(YMTheme.accent(scheme).opacity(0.68), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                                            .frame(width: 30, height: 4)
-                                    }
+                        VStack(alignment: .leading, spacing: 14) {
+                            CodaSectionHeader("排行榜", showChevron: true, onTapTitle: { subTab = .charts })
+                                .padding(.horizontal, pad)
+
+                            let gridCols = isWideLayout ? (mainContentWidth >= 1120 ? 3 : 2) : 1
+                            LazyVGrid(
+                                columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: gridCols),
+                                spacing: 14
+                            ) {
+                                ForEach(visibleCharts.prefix(isWideLayout ? 6 : 2)) { c in
+                                    chartCard(c)
                                 }
-                                Spacer()
-                                Button("全部榜单 ›") { subTab = .charts }
-                                    .font(.system(size: 13.5))
-                                    .foregroundStyle(YMTheme.secondary(scheme))
                             }
-                            ForEach(visibleCharts.prefix(2)) { c in
-                                chartCard(c)
-                            }
+                            .padding(.horizontal, pad)
                         }
                     }
 
-                    // 最近常听
+                    // 6) 最近播放
                     if !store.recents.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("最近播放")
-                                .font(.system(size: 19, weight: .bold))
+                        VStack(alignment: .leading, spacing: 14) {
+                            CodaSectionHeader("最近播放", showChevron: true, onTapTitle: {
+                                subTab = .library
+                                librarySegment = 3
+                            })
+                            .padding(.horizontal, pad)
+
+                            let cardSide: CGFloat = isWideLayout ? 148 : 130
                             ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 12) {
-                                    ForEach(store.recents.prefix(10)) { t in
+                                LazyHStack(alignment: .top, spacing: 14) {
+                                    ForEach(store.recents.prefix(12)) { t in
                                         Button {
                                             player.play(track: t, in: store.recents)
                                         } label: {
-                                            VStack(alignment: .leading, spacing: 6) {
-                                                YMCoverImage(url: t.coverURL, corner: 12)
-                                                    .frame(width: 124, height: 124)
+                                            VStack(alignment: .leading, spacing: 7) {
+                                                YMCoverImage(url: t.coverURL, corner: CodaTheme.Radius.shelfCover)
+                                                    .frame(width: cardSide, height: cardSide)
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: CodaTheme.Radius.shelfCover, style: .continuous)
+                                                            .strokeBorder(CodaTheme.divider(scheme), lineWidth: 0.5)
+                                                    )
                                                 Text(t.title)
                                                     .font(.system(size: 13.5, weight: .semibold))
-                                                    .foregroundStyle(YMTheme.fg(scheme))
+                                                    .foregroundStyle(player.currentTrack?.id == t.id ? CodaTheme.accent : CodaTheme.fg(scheme))
                                                     .lineLimit(1)
-                                                    .truncationMode(.middle)
                                                 Text(t.artist)
                                                     .font(.system(size: 12))
-                                                    .foregroundStyle(YMTheme.secondary(scheme))
+                                                    .foregroundStyle(CodaTheme.secondary(scheme))
                                                     .lineLimit(1)
                                             }
-                                            .frame(width: 124)
+                                            .frame(width: cardSide, alignment: .leading)
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(PressScale(scale: 0.97))
                                     }
                                 }
+                                .padding(.horizontal, pad)
                             }
                         }
                     }
                 }
             }
-            .padding(.horizontal, pad)
-            .padding(.top, 6)
             .padding(.bottom, player.hasActiveSession ? 176 : 112)
         }
+        .scrollIndicators(.hidden)
         .refreshable { await reloadCharts(force: true) }
     }
 
-    func heroCarousel(_ tracks: [MusicTrack]) -> some View {
-        let h: CGFloat = layout.useRail ? 216 : 168
-        let corner: CGFloat = layout.useRail ? 24 : 22
-        let safeIdx = min(max(0, heroIndex), max(0, tracks.count - 1))
-        let currentCover = tracks.indices.contains(safeIdx) ? tracks[safeIdx].coverURL : ""
-
-        return TabView(selection: Binding(
-            get: { safeIdx },
-            set: { heroIndex = $0 }
-        )) {
-            ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
-                heroCard(track, queue: dailyTracks.isEmpty ? tracks : dailyTracks)
-                    .tag(idx)
+    func codaSearchField(compact: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: compact ? 13.5 : 15, weight: .medium))
+                .foregroundStyle(CodaTheme.secondary(scheme))
+            TextField(
+                "",
+                text: $searchText,
+                prompt: Text(compact ? "搜歌曲、歌手、专辑" : searchPlaceholderText).foregroundColor(CodaTheme.tertiary(scheme))
+            )
+            .font(.system(size: compact ? 13.5 : 14.5))
+            .foregroundStyle(CodaTheme.fg(scheme))
+            .submitLabel(.search)
+            .onSubmit {
+                if subTab == .archive || subTab == .library { subTab = .discover }
+                Task { await runSearch() }
             }
-        }
-        .tabViewStyle(.page(indexDisplayMode: .never))
-        .frame(height: h)
-        .background {
-            ZStack {
-                Color(red: 0.075, green: 0.078, blue: 0.095)
-                if !currentCover.isEmpty {
-                    CoverBackdrop(url: currentCover)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .opacity(0.76)
-                }
-                LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(0.28), location: 0),
-                        .init(color: .black.opacity(0.56), location: 0.55),
-                        .init(color: .black.opacity(0.80), location: 1),
-                    ],
-                    startPoint: .topTrailing,
-                    endPoint: .bottomLeading
-                )
-            }
-            .allowsHitTesting(false)
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if tracks.count > 1 {
-                HStack(spacing: 4) {
-                    ForEach(0..<tracks.count, id: \.self) { i in
-                        Capsule()
-                            .fill(i == safeIdx ? YMTheme.lime : Color.white.opacity(0.36))
-                            .frame(width: i == safeIdx ? 16 : 5, height: 5)
-                            .animation(DS.motion(.easeOut(duration: 0.2), reduce: reduceMotion), value: safeIdx)
-                    }
-                }
-                .padding(.trailing, layout.useRail ? 22 : 14)
-                .padding(.bottom, layout.useRail ? 20 : 25)
-                .allowsHitTesting(false)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.20), style: StrokeStyle(lineWidth: 1.15, lineCap: .round, dash: [7, 5]))
-                .allowsHitTesting(false)
-        )
-        .shadow(color: .black.opacity(scheme == .dark ? 0.36 : 0.16), radius: 14, y: 8)
-    }
 
-    func heroCard(_ track: MusicTrack, queue: [MusicTrack]) -> some View {
-        let isPersonal = dailyIsPersonalized && dailyTracks.contains(where: { $0.id == track.id })
-        let artSize: CGFloat = layout.useRail ? 150 : 112
-        let vinylSize: CGFloat = artSize - 8
-        let vinylPeek: CGFloat = layout.useRail ? 24 : 18
-        let padH: CGFloat = layout.useRail ? 20 : 14
-        let seed = UInt64(abs(track.id.hashValue) % 97 + 7)
-
-        return HStack(alignment: .center, spacing: layout.useRail ? 22 : 14) {
-            // Left: intact 1:1 album sleeve + peeking dark vinyl edge (zero cropped heads!)
-            ZStack(alignment: .leading) {
-                Circle()
-                    .fill(
-                        AngularGradient(
-                            colors: [
-                                Color(white: 0.10), Color(white: 0.24), Color(white: 0.08),
-                                Color(white: 0.22), Color(white: 0.09), Color(white: 0.10),
-                            ],
-                            center: .center
-                        )
-                    )
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 1.0))
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7).padding(9))
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.7).padding(17))
-                    .overlay(Circle().fill(YMTheme.lime.opacity(0.85)).frame(width: 24, height: 24))
-                    .overlay(Circle().fill(Color.black).frame(width: 7, height: 7))
-                    .frame(width: vinylSize, height: vinylSize)
-                    .shadow(color: .black.opacity(0.45), radius: 8, x: 3, y: 3)
-                    .offset(x: artSize - vinylSize + vinylPeek)
-
-                YMCoverImage(url: track.coverURL, corner: layout.useRail ? 16 : 13)
-                    .frame(width: artSize, height: artSize)
-                    .overlay(
-                        YMWobblyFrame(seed: seed, inset: -1.5)
-                            .stroke(Color.white.opacity(0.42), lineWidth: 1.2)
-                    )
-                    .shadow(color: .black.opacity(0.42), radius: 12, y: 6)
-            }
-            .frame(width: artSize + vinylPeek, height: artSize, alignment: .leading)
-
-            // Right: Yimeng editorial metadata stack + pure-white Play CTA
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 5) {
-                    YMDoodleSparkle().fill(YMTheme.lime).frame(width: 9, height: 9)
-                    Text("\(isPersonal ? "为你推荐" : "今日主打") · \(track.source.label)")
-                        .font(.system(size: 11, weight: .heavy))
-                        .tracking(0.4)
-                        .foregroundStyle(YMTheme.lime)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.58))
-                }
-
-                Text(track.title)
-                    .font(.system(size: layout.useRail ? 22 : 18, weight: .heavy))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 6)
-
+            if searching {
+                ProgressView().scaleEffect(0.75).tint(CodaTheme.accent)
+            } else if !searchText.isEmpty {
                 Button {
-                    Router.push(.musicArtist(MusicArtistRef(
-                        name: track.primaryArtistName,
-                        artistId: track.artistId,
-                        source: track.source,
-                        coverURL: track.coverURL,
-                        pluginId: track.pluginId
-                    )))
+                    searchText = ""
+                    searchResults = []
+                    searchPlaylists = []
                 } label: {
-                    HStack(spacing: 4) {
-                        Text("\(track.artist) · \(track.qualityLabel)")
-                            .lineLimit(1)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .bold))
-                    }
-                    .font(.system(size: layout.useRail ? 13 : 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.76))
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14.5))
+                        .foregroundStyle(CodaTheme.tertiary(scheme))
                 }
                 .buttonStyle(.plain)
-                .padding(.top, 5)
+            }
+        }
+        .padding(.horizontal, compact ? 12 : 14)
+        .frame(height: compact ? 36 : 42)
+        .background(
+            Group {
+                if compact {
+                    Capsule()
+                        .fill(CodaTheme.fill(scheme))
+                        .overlay(Capsule().strokeBorder(CodaTheme.divider(scheme), lineWidth: 0.5))
+                } else {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(CodaTheme.fill(scheme))
+                }
+            }
+        )
+    }
 
-                Spacer(minLength: 8)
-
-                Button {
-                    player.play(track: track, in: queue, openFull: true)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "play.fill").font(.system(size: 10.5, weight: .bold))
-                        Text("播放").font(.system(size: 12.5, weight: .bold))
+    func codaPlaylistCoverCard(_ pl: MusicPlaylist, side: CGFloat) -> some View {
+        Button {
+            Router.push(.musicPlaylist(pl))
+        } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                ZStack {
+                    YMCoverImage(url: pl.displayCoverURL, corner: 18)
+                        .frame(width: side, height: side)
+                }
+                .overlay(alignment: .topLeading) {
+                    if let src = pl.source {
+                        HStack(spacing: 3) {
+                            Image(systemName: CodaTheme.sourceSymbol(for: src))
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text(src.label)
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(Capsule().fill(Color.black.opacity(0.32)))
+                        .padding(8)
                     }
-                    .foregroundStyle(Color(red: 0.04, green: 0.04, blue: 0.05))
-                    .padding(.horizontal, 14)
-                    .frame(height: layout.useRail ? 34 : 30)
-                    .background(Capsule().fill(Color.white))
+                }
+                .overlay(alignment: .topTrailing) {
+                    if let badge = pl.playCountText, !badge.isEmpty {
+                        HStack(spacing: 3) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 7.5, weight: .bold))
+                            Text(badge)
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(Capsule().fill(Color.black.opacity(0.45)))
+                        .padding(8)
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(CodaTheme.divider(scheme), lineWidth: 0.5)
+                )
+                .shadow(color: .black.opacity(scheme == .dark ? 0.25 : 0.08), radius: 8, y: 4)
+
+                Text(pl.name)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(CodaTheme.fg(scheme))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .frame(width: side, alignment: .leading)
+            }
+            .frame(width: side, alignment: .topLeading)
+        }
+        .buttonStyle(PressScale(scale: 0.97))
+    }
+
+    private var codaEmptySourcesView: some View {
+        let activeLX = lxStore.sources.filter(\.enabled)
+        return VStack(spacing: 18) {
+            ZStack {
+                Circle()
+                    .fill(CodaTheme.accentGradient(scheme))
+                    .frame(width: 68, height: 68)
+                Image(systemName: activeLX.isEmpty ? "music.note.list" : "waveform.badge.magnifyingglass")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(CodaTheme.onAccent(scheme))
+            }
+
+            VStack(spacing: 6) {
+                Text(activeLX.isEmpty ? "暂未安装音乐插件" : "已导入洛雪音源，还需曲库插件")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(CodaTheme.fg(scheme))
+                Text(
+                    activeLX.isEmpty
+                        ? "App 保持纯净，不内置第三方在线音乐平台。可导入外部音乐插件（.idjplugin）、MusicFree 插件，或连接个人 NAS 与洛雪音源。"
+                        : "已启用「\(activeLX.map(\.name).joined(separator: "、"))」。洛雪 .js 仅负责音频直链解析，导入任意曲库插件即可搜歌看榜并自动联动。"
+                )
+                .font(.system(size: 13.5))
+                .foregroundStyle(CodaTheme.secondary(scheme))
+                .multilineTextAlignment(.center)
+                .lineSpacing(4)
+            }
+
+            VStack(spacing: 10) {
+                Button {
+                    Router.push(.plugins)
+                } label: {
+                    Text("前往插件管理安装音乐插件")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(CodaTheme.onPrimaryCTA(scheme))
+                        .frame(maxWidth: isWideLayout ? 260 : .infinity, minHeight: 44)
+                        .background(Capsule().fill(CodaTheme.primaryCTA(scheme)))
                 }
                 .buttonStyle(PressScale(scale: 0.96))
+
+                HStack(spacing: 10) {
+                    Button {
+                        showImportMF = true
+                    } label: {
+                        Text("导入 MusicFree")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(CodaTheme.fg(scheme))
+                            .frame(maxWidth: isWideLayout ? 140 : .infinity, minHeight: 40)
+                            .background(Capsule().fill(CodaTheme.fill(scheme)))
+                    }
+                    .buttonStyle(PressScale(scale: 0.96))
+
+                    Button {
+                        showAddNASSheet = true
+                    } label: {
+                        Text("连接个人 NAS")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(CodaTheme.fg(scheme))
+                            .frame(maxWidth: isWideLayout ? 140 : .infinity, minHeight: 40)
+                            .background(Capsule().fill(CodaTheme.fill(scheme)))
+                    }
+                    .buttonStyle(PressScale(scale: 0.96))
+                }
             }
-            .padding(.vertical, 2)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+
+            if !store.nasTracks.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    CodaSectionHeader("个人 NAS 曲库（\(store.nasTracks.count)）", showChevron: true, onTapTitle: {
+                        subTab = .library
+                        librarySegment = 2
+                    })
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(store.nasTracks.prefix(6).enumerated()), id: \.element.id) { idx, t in
+                            MusicTrackRow(rank: idx + 1, track: t, list: store.nasTracks)
+                        }
+                    }
+                }
+                .padding(.top, 12)
+            }
         }
-        .padding(.horizontal, padH)
-        .padding(.vertical, layout.useRail ? 20 : 14)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if !track.album.isEmpty || track.albumId != nil {
-                Router.push(.musicAlbum(MusicAlbumRef(
-                    name: track.album.isEmpty ? track.title : track.album,
-                    albumId: track.albumId,
-                    artist: track.primaryArtistName,
-                    artistId: track.artistId,
-                    source: track.source,
-                    coverURL: track.coverURL
-                )))
-            } else {
-                player.play(track: track, in: queue, openFull: true)
-            }
-        }
-    }
-
-    func yueqianTicket(_ track: MusicTrack) -> some View {
-        let now = Date()
-        let cal = Calendar.current
-        let month = cal.component(.month, from: now)
-        let day = cal.component(.day, from: now)
-        let wkNames = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
-        let wk = wkNames[cal.component(.weekday, from: now)]
-
-        return HStack(spacing: 0) {
-            VStack(spacing: 2) {
-                Text("\(month)月")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.45, green: 0.28, blue: 0.56))
-                Text(String(format: "%02d", day))
-                    .font(.system(size: 32, weight: .black, design: .rounded))
-                    .foregroundStyle(YMTheme.paperInk)
-                Text(wk)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(YMTheme.paperInk.opacity(0.55))
-            }
-            .frame(width: 82)
-
-            Rectangle()
-                .fill(Color.clear)
-                .frame(width: 1)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 34)
+        .padding(.horizontal, 22)
+        .background(
+            RoundedRectangle(cornerRadius: CodaTheme.Radius.featured, style: .continuous)
+                .fill(CodaTheme.subtleFill(scheme))
                 .overlay(
-                    Path { p in
-                        p.move(to: CGPoint(x: 0.5, y: 10))
-                        p.addLine(to: CGPoint(x: 0.5, y: 88))
-                    }
-                    .stroke(YMTheme.paperInk.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+                    RoundedRectangle(cornerRadius: CodaTheme.Radius.featured, style: .continuous)
+                        .strokeBorder(CodaTheme.divider(scheme), lineWidth: 0.6)
                 )
-
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("今日乐签")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(Color(red: 0.48, green: 0.22, blue: 0.62))
-                    Text("「\(yueqianHook)」")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(YMTheme.paperInk)
-                        .lineLimit(2)
-                    Text("\(track.title) — \(track.artist)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(YMTheme.paperInk.opacity(0.62))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                YMCoverImage(url: resolvedCover(for: track), corner: 8)
-                    .frame(width: 58, height: 58)
-                    .overlay(YMWobblyFrame(seed: track.seed, inset: -2).stroke(YMTheme.paperInk.opacity(0.45), lineWidth: 1.2))
-                    .rotationEffect(.degrees(4))
-            }
-            .padding(.horizontal, 12)
-        }
-        .frame(height: 98)
-        .background(YMTheme.paper)
-        .clipShape(YMTicketShape(cornerRadius: 16, notchX: 82, notchRadius: 7))
-        .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
+        )
     }
 
-    var dailyMixCard: some View {
-        let previewTracks = dailyTracks
-        let previewLine: String = {
-            let names = previewTracks.prefix(2).map(\.title).joined(separator: " / ")
-            if !names.isEmpty { return names }
-            return store.hasAnyLoggedInSource ? "账号私人日推 · 30 首" : "今日精选混排 · 30 首"
-        }()
-        return Button {
-            Router.push(.musicDailyRec(previewTracks))
-        } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    HStack(spacing: 5) {
-                        Text("每日推荐")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(YMTheme.fg(scheme))
-                        if dailyIsPersonalized {
-                            Text("私人")
-                                .font(.system(size: 9.5, weight: .black))
-                                .foregroundStyle(scheme == .dark ? .black : .white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill(YMTheme.accent(scheme)))
-                        }
-                    }
-                    Spacer()
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(scheme == .dark ? .black : .white)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(YMTheme.fg(scheme)))
+    // MARK: - Actions (Personal FM & Mood Scenes)
+
+    func triggerPersonalFM() {
+        Task {
+            if !fmTracks.isEmpty {
+                let list = fmTracks
+                player.playMode = .loopAll
+                player.play(track: list[0], in: list, openFull: false)
+                showToast("\(fmSourceLabel) 已开启（共 \(list.count) 首）")
+                let fresh = await MusicProviderHub.shared.fetchPersonalFM(cookies: store.cookieMap, enabledSources: store.enabledOnlineSources)
+                if !fresh.tracks.isEmpty {
+                    fmTracks = fresh.tracks
+                    fmIsPersonalized = fresh.isPersonalized
+                    fmSourceLabel = fresh.sourceLabel
                 }
-                Text(previewLine)
-                    .font(.system(size: 12))
-                    .foregroundStyle(YMTheme.secondary(scheme))
-                    .lineLimit(2)
+            } else {
+                loadingFM = true
+                let res = await MusicProviderHub.shared.fetchPersonalFM(cookies: store.cookieMap, enabledSources: store.enabledOnlineSources)
+                loadingFM = false
+                let pool = res.tracks.isEmpty ? charts.flatMap(\.tracks).shuffled() : res.tracks
+                if let first = pool.first {
+                    fmTracks = pool
+                    fmIsPersonalized = res.isPersonalized
+                    fmSourceLabel = res.sourceLabel
+                    player.play(track: first, in: pool, openFull: false)
+                    showToast("\(res.sourceLabel) 已开启（共 \(pool.count) 首）")
+                }
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 108, maxHeight: .infinity, alignment: .topLeading)
-            .ymCard(radius: 20)
         }
-        .buttonStyle(.plain)
     }
 
-    var fmCard: some View {
-        let subtitle: String = {
-            if let first = fmTracks.first { return "\(first.title) · \(first.primaryArtistName)" }
-            return store.hasAnyLoggedInSource ? "账号私人 FM · 直连漫游" : "多源探索漫游 · 自动换源"
-        }()
-        return Button {
-            Task {
-                if !fmTracks.isEmpty {
-                    let list = fmTracks
-                    player.playMode = .loopAll
-                    player.play(track: list[0], in: list, openFull: false)
-                    showToast("\(fmSourceLabel) 已开启（共 \(list.count) 首）")
-                    // Preload a fresh batch in the background for next tap
-                    let fresh = await MusicProviderHub.shared.fetchPersonalFM(cookies: store.cookieMap, enabledSources: store.enabledOnlineSources)
-                    if !fresh.tracks.isEmpty {
-                        fmTracks = fresh.tracks
-                        fmIsPersonalized = fresh.isPersonalized
-                        fmSourceLabel = fresh.sourceLabel
-                    }
-                } else {
-                    loadingFM = true
-                    let res = await MusicProviderHub.shared.fetchPersonalFM(cookies: store.cookieMap, enabledSources: store.enabledOnlineSources)
-                    loadingFM = false
-                    let pool = res.tracks.isEmpty ? charts.flatMap(\.tracks).shuffled() : res.tracks
-                    if let first = pool.first {
-                        fmTracks = pool
-                        fmIsPersonalized = res.isPersonalized
-                        fmSourceLabel = res.sourceLabel
-                        player.play(track: first, in: pool, openFull: false)
-                        showToast("\(res.sourceLabel) 已开启（共 \(pool.count) 首）")
-                    }
-                }
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    HStack(spacing: 5) {
-                        Text("私人 FM")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(YMTheme.fg(scheme))
-                        if fmIsPersonalized {
-                            Text("私人")
-                                .font(.system(size: 9.5, weight: .black))
-                                .foregroundStyle(scheme == .dark ? .black : .white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill(YMTheme.accent(scheme)))
-                        }
-                    }
-                    Spacer()
-                    if loadingFM {
-                        ProgressView().scaleEffect(0.75).frame(width: 30, height: 30)
-                    } else {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(scheme == .dark ? .black : .white)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(YMTheme.fg(scheme)))
-                    }
-                }
-                YMAnimatedWave(
-                    waves: 4,
-                    color: YMTheme.accent(scheme),
-                    lineWidth: 2.2,
-                    speed: player.isPlaying ? 3.4 : 1.6,
-                    active: player.isPlaying && !player.showFullPlayer && subTab == .discover
-                )
-                    .frame(height: 16)
-                Text(subtitle)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(YMTheme.secondary(scheme))
-                    .lineLimit(1)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 108, maxHeight: .infinity, alignment: .topLeading)
-            .ymCard(radius: 20)
+    func triggerMoodScene(_ mood: CodaMoodTileSpec) {
+        activeMoodID = mood.id
+        if mood.keyword.isEmpty {
+            triggerPersonalFM()
+            return
         }
-        .buttonStyle(.plain)
+        Task {
+            showToast("正在调频「\(mood.title)」场景电台…")
+            let hits = await MusicProviderHub.shared.search(
+                query: mood.keyword,
+                enabledSources: store.enabledOnlineSources,
+                nasConfigs: store.nasConfigs
+            )
+            let pool = hits.isEmpty ? (dailyTracks + visibleCharts.flatMap(\.tracks)).shuffled() : hits
+            if let first = pool.first {
+                player.play(track: first, in: pool, openFull: false)
+                showToast("已切换到「\(mood.title)」模式（\(pool.count) 首）")
+            }
+        }
     }
-
 }

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const APP_VERSION: &str = "1.0.22";
+pub const APP_VERSION: &str = "1.0.23";
 pub const PLUGIN_COMPAT_VERSION: &str = "1.6.50";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1041,6 +1041,8 @@ pub struct AppSettings {
     pub danmaku_top_ratio: f64,
     #[serde(default = "default_dm_font_size")]
     pub danmaku_font_size: f64,
+    #[serde(default = "default_dm_speed")]
+    pub danmaku_speed: f64,
     #[serde(default = "default_playback_speed")]
     pub default_playback_speed: f64,
     #[serde(default = "default_video_volume")]
@@ -1120,6 +1122,9 @@ fn default_dm_area() -> f64 {
 fn default_dm_font_size() -> f64 {
     20.0
 }
+fn default_dm_speed() -> f64 {
+    1.0
+}
 fn default_playback_speed() -> f64 {
     1.0
 }
@@ -1163,6 +1168,7 @@ impl Default for AppSettings {
             danmaku_opacity: default_dm_opacity(),
             danmaku_top_ratio: default_dm_area(),
             danmaku_font_size: default_dm_font_size(),
+            danmaku_speed: default_dm_speed(),
             default_playback_speed: default_playback_speed(),
             video_volume: default_video_volume(),
             music_volume: default_music_volume(),

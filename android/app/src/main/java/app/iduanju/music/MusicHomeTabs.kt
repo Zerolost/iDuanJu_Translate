@@ -161,6 +161,7 @@ internal fun DiscoverTab(
     onSearchSubmit: () -> Unit,
     searching: Boolean,
     searchResults: List<MusicTrack>,
+    searchPlaylists: List<MusicPlaylist> = emptyList(),
     searchPlaceholder: String,
     heroTracks: List<MusicTrack>,
     charts: List<MusicChart>,
@@ -239,12 +240,60 @@ internal fun DiscoverTab(
                     Text("客户端多源直连聚合检索中…", fontSize = 13.sp, color = sec)
                 }
             }
-        } else if (searchResults.isNotEmpty()) {
-            item("search_hdr") {
-                Text("多源聚合结果 · ${searchResults.size} 首", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = sec)
+        } else if (searchResults.isNotEmpty() || searchPlaylists.isNotEmpty()) {
+            if (searchPlaylists.isNotEmpty()) {
+                item("search_pl_hdr") {
+                    Text("相关歌单 · ${searchPlaylists.size} 个", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = sec)
+                }
+                item("search_pl_row") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(searchPlaylists, key = { it.id }) { pl ->
+                            Column(
+                                Modifier.width(126.dp).clickable { onOpenPlaylist(pl) },
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(Modifier.size(126.dp).clip(RoundedCornerShape(14.dp))) {
+                                    YMCoverImage(pl.displayCoverURL, Modifier.fillMaxSize(), corner = 14.dp)
+                                    Box(
+                                        Modifier.fillMaxSize().background(
+                                            Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f))),
+                                        ),
+                                    )
+                                    pl.playCountText?.takeIf { it.isNotBlank() }?.let { badge ->
+                                        Text(
+                                            badge,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(7.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.55f))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    pl.name,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fg,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
             }
-            itemsIndexed(searchResults, key = { _, t -> t.id }) { idx, track ->
-                TrackRowItem(rank = idx + 1, track = track, onClick = { onPlayTrack(track, searchResults) })
+            if (searchResults.isNotEmpty()) {
+                item("search_hdr") {
+                    Text("多源聚合结果 · ${searchResults.size} 首", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = sec)
+                }
+                itemsIndexed(searchResults, key = { _, t -> t.id }) { idx, track ->
+                    TrackRowItem(rank = idx + 1, track = track, onClick = { onPlayTrack(track, searchResults) })
+                }
             }
         } else if (!hasPlugins) {
             item("empty_music_plugins") {

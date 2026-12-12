@@ -214,6 +214,7 @@ return {
 | `search` | `{ keyword, page?, limit? }` | `{ items: [Track] }` |
 | `charts` | `{ limit? }` | `{ items: [{ id, name, subtitle?, updatedLabel?, cover?, tracks: [Track] }] }` |
 | `playlists` | `{ limit? }` | `{ items: [{ id, name, subtitle?, cover?, trackCount?, playCountText?, tracks?: [Track] }], personalized? }` |
+| `searchPlaylists` | `{ keyword, page?, limit? }` | `{ items: [{ id, name, subtitle?, cover?, trackCount?, playCountText?, tracks?: [Track] }] }`（在线搜索歌单，点开后复用 `playlistDetail`） |
 | `playlistDetail` | `{ id }` | `{ tracks: [Track] }` |
 | `daily` | `{ limit? }` | `{ items: [Track], personalized? }` |
 | `fm` | `{ limit? }` | `{ items: [Track], personalized?, sourceLabel? }` |
