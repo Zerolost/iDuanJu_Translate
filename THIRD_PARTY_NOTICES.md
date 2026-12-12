@@ -17,7 +17,6 @@ Pornhub / YouPorn / RedTube (mediaDefinitions) were cross-checked against its ex
 
 ## TDLibKit (MIT) / TDLibFramework / TDLib (Boost Software License 1.0)
 - iOS: https://github.com/Swiftgram/TDLibKit 1.5.2-tdlib-1.8.69-6126ecae (SPM dependency, MIT) + https://github.com/tdlib/td 1.8.69 (BSL-1.0), prebuilt by https://github.com/Swiftgram/TDLibFramework
-- Android: `io.github.tdlib-android:core:0.1.4` (Maven Central, CI-prebuilt from https://github.com/tdlib/td 1.8.71, BSL-1.0, `ANDROID_PLATFORM=android-21`, 16KB page aligned; opt out via `-Pidj.tdlib=false`)
 - Used only with the user's own api_id / api_hash entered in the app; none are bundled.
 
 ## Telegram web preview / MangaDex / 包子漫画
@@ -48,8 +47,8 @@ Pornhub / YouPorn / RedTube (mediaDefinitions) were cross-checked against its ex
 
 ## Rhino — Mozilla Public License 2.0
 - https://github.com/mozilla/rhino, version 1.7.15, unmodified Maven dependency `org.mozilla:rhino`.
-- Android book-source JavaScript evaluation runs interpreted, with a class shutter and explicit host bridge; no Java class or filesystem access is exposed to source scripts.
-- License: `STV/Resources/Licenses/Rhino-MPL-2.0.txt` (also bundled with Android). The shared Legado compatibility prelude is this project's own code.
+- The upstream Legado Android interpreter used Rhino. The iOS interpreter is a Swift implementation with an explicit host bridge; it does not bundle the Android engine.
+- The repository retains `STV/Resources/Licenses/Rhino-MPL-2.0.txt` as upstream attribution and licensing history.
 
 ## TVBox engine (Android and the shared script runtime)
 - The config, spider, live and proxy behaviour follows the publicly documented TVBox / CatVod interface; the Kotlin engine

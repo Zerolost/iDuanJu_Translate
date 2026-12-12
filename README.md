@@ -1,71 +1,54 @@
-# i短剧 (iDuanJu)
+# iDuanJu Translate · iOS
 
-> **本项目完全免费、开源，禁止任何形式的付费分发 / 售卖。**
-> 本项目以 **GPL-3.0** 协议发布：任何使用、修改、衍生本项目代码的作品，都必须同样以 GPL-3.0 开源并公开完整源代码。
-> 如果你是花钱买到本 App 或本代码的，你被骗了，请举报卖家。
+基于 [my-name-is-alan/iDuanJu](https://github.com/my-name-is-alan/iDuanJu) 的 iOS / iPadOS 分支，最低支持 iOS 16。保留原有播放、插件和阅读功能，并加入小说翻译、漫画图片翻译与译文听书。
 
-## 这是什么
+本 fork 只维护 iOS 客户端，不包含 Android、macOS 或 Windows 客户端；非上游官方发行版本。
 
-**i短剧** 是一款面向 **iOS / iPadOS（16.0+）**、**Android（8.0+ / 平板）** 与 **PC 桌面端（macOS / Windows，Rust + Flutter）** 的跨端**播放与阅读框架**。
+> App 不内置片源、书源、漫画源、频道或插件。安装后需要自行导入合法使用的内容、订阅和配置。
 
-> [!IMPORTANT]
-> **App 本身只是一个空壳，不内置任何片源、书源、漫画源或频道，也不附带任何插件。**
-> 首次打开只有「首页」「我的」两个页面；只有当你自行导入对应的插件、订阅或配置后，相应的板块和功能才会出现。
+## 功能
 
-| 你导入的内容 | 出现的功能 |
+- **视频与插件**：QuickJS 插件、CMS、TVBox 配置、直播、字幕与弹幕；AVPlayer / MPVKit、画中画、倍速、选集与断点续播。
+- **小说阅读**：本地 TXT / EPUB、阅读书源、分页与滚动阅读、主题、字体、离线缓存和听书。
+- **漫画阅读**：条漫与横向翻页、连续章节、阅读进度、收藏与页面翻译。
+- **文本翻译**：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini；可选流式响应、当前章进度、后台预译及失败重试。
+- **漫画翻译**：本机 OCR 后翻译、视觉模型直译、视觉识别后交给文本模型翻译。视觉与文本协作会增加请求和用量。
+- **译文听书**：系统朗读或支持的 OpenAI 兼容语音接口；支持模型和音色选择、分段合成，以及切章和配置变化时的取消处理。
+- **模型角色**：分别选择文本、视觉和语音模型，角色共用当前服务地址、凭据与 API 格式。能力标记来自配置元数据，不代表已自动检测服务商支持。
+
+本机 OCR 模式不上传漫画图片，但识别出的文本会发送到配置的翻译服务；视觉模式会发送图片，远程听书会发送朗读文本。设置编辑不自动发起请求。请自行核对服务商的计费、隐私政策和模型能力。
+
+TVBox 的远程 JAR 桥接客户端属于 iOS 功能，仍予保留；使用它需要另行准备兼容的外部桥接服务，本仓库不提供 Android 构建。
+
+## 获取 IPA
+
+编译、原生测试和打包统一在 [GitHub Actions](https://github.com/Zerolost/iDuanJu_Translate/actions/workflows/package.yml) 完成：
+
+1. 打开 **iOS validation and package**，选择需要构建的分支并运行。
+2. 原生回归必须全部通过，且无失败、无跳过、无漏跑，设备打包任务才会启动。
+3. 在成功运行的 **Artifacts → ios-unsigned** 下载未签名 IPA；测试结果和构建日志位于同一次运行的其他附件中。
+
+IPA 需要使用与你的系统兼容的签名或侧载方式安装。Actions 附件有保留期限；构建成功不等同于真机体验已验收。
+
+**代码推送和打标签不会自动发布 Release。** 只有维护者明确确认后，才从已验证的 Actions 产物手动发布；[Releases](https://github.com/Zerolost/iDuanJu_Translate/releases) 只展示已经正式发布的版本。
+
+## 仓库结构
+
+| 路径 | 内容 |
 | --- | --- |
-| 视频 / 短剧插件（`.idjplugin`）、苹果 CMS 采集站 | 首页对应站点板块、搜索来源、详情页与播放器 |
-| 漫画插件（`.idjplugin`） | 首页「漫画」板块、条漫阅读 |
-| TVBox 配置（单仓 / 多仓） | 底栏「TVBox」页（点播 + 直播） |
-| 本地 `TXT` / `EPUB`、阅读（Legado）书源 | 首页「小说」板块、听书与视频书 |
-| Telegram 公开频道 | 首页「频道」板块 |
+| `STV/` | iOS 应用、界面和资源 |
+| `STVTests/`、`STVUITests/` | 单元测试、原生 UI 回归及夹具 |
+| `Packages/` | iOS 使用的本地 Swift 包与原生依赖 |
+| `shared/`、`third_party/` | iOS 使用的共享资源、协议和第三方材料 |
+| `scripts/` | Actions 调用的构建、校验及辅助脚本 |
+| `.github/workflows/` | iOS 验收、打包与手动发布 |
+| `project.yml` | XcodeGen 工程配置与版本号 |
+| `docs/` | 插件、iOS 功能及维护文档 |
 
-## 核心能力
+插件规范见 [`docs/plugins/SPEC_ZH.md`](docs/plugins/SPEC_ZH.md)。问题反馈请注明 iOS / iPadOS 版本、应用版本及复现步骤，勿提交 API Key、Authorization 或私有内容源凭据。
 
-- **插件系统（idj1）**
-  - 单文件 JS 插件，运行在 QuickJS 沙箱中：只能访问 manifest 声明的域名，禁止内网 / IP 直连，脚本安装时固定 SHA-256，可选 Ed25519 作者签名。
-  - 支持 `video` / `shortdrama` / `comic` / `live` 四类插件，支持订阅列表、手动粘贴、链接导入与 M3U 频道列表转换。
-  - 插件规范见 [`docs/plugins/SPEC_ZH.md`](docs/plugins/SPEC_ZH.md)。
-- **TVBox 配置**：CMS、T4、JS（drpy / CatVod）、Python、JAR 站点，解析、嗅探、弹幕、字幕、直播与 EPG / 回看；点播与直播共用统一的详情页和播放器。JAR 在 Android 本机运行，iOS 通过局域网桥接已配对的 Android 设备（详见 [`docs/unified-player-tvbox.md`](docs/unified-player-tvbox.md)）。
-- **小说与有声阅读**：本地 `TXT` / `EPUB` 导入与阅读书源规则，仿真 / 平滑翻页、滚动阅读、字体与主题切换、离线缓存、听书朗读与视频书播放。
-- **漫画阅读**：条漫沉浸阅读、横向翻页、章节连续加载、阅读进度与收藏。
-- **精细化播放体验**
-  - **手势与交互**：单击显隐控制栏、双击快进 / 快退、长按临时倍速、左右侧滑动调节亮度与音量、双指捏合切换适应 / 铺满。
-  - **实用工具**：系统画中画（PiP）、自动连播、倍速与画面比例记忆、定时关闭、弹幕样式调节、音轨与字幕切换、收藏与断点续播。
-  - **GPU 画质增强**：实时锐化（关闭 / 标准 / 强效）。
-- **多设备与外观适配**：原生适配 iPhone / iPad 与 Android 手机 / 平板（大屏双栏、横屏侧边选集抽屉），深色 / 浅色自适应。
+## 使用与许可
 
-## 播放内核
+本项目不提供或分发任何视频、小说、漫画等第三方内容。使用者需自行确认内容授权，遵守来源站点条款和适用法律。
 
-- **iOS / iPadOS（16.0+）**：按片源格式自动选择 **AVPlayer**（HLS、MP4 等）或 **MPVKit**（LGPL，`libmpv` + `FFmpeg` + `libdovi` + `libplacebo` + `libass`；FLV、MKV、TS、RTMP 等），失败时自动切换内核，也可在设置中固定；支持 VideoToolbox 硬解、Dolby Vision / HDR10 / HLG、DTS / TrueHD / AC3 / E-AC3 与 ASS 字幕。
-- **Android（8.0+）**：**Media3 ExoPlayer** + FFmpeg 音频扩展解码器 + OpenGL ES CAS 实时锐化着色器。
-- **PC 桌面端（macOS / Windows）**：Rust 本地沙箱核心（`idj_core`）+ Flutter 桌面端 + `libmpv` 硬解（macOS 独立置顶双窗口支持原生 `AVPlayer` + 非抢焦游戏超置顶），精简无小说模块。
-- 第三方开源组件许可全文见 App 内「开源许可」及 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
-
-## 下载
-
-请前往 [Releases 页面](https://github.com/my-name-is-alan/iDuanJu/releases) 下载对应平台的安装包（**在 Assets 中选择，不要下载 Source code**）：
-
-- **iOS**：未签名 `.ipa`（最低 iOS 16，需巨魔 TrollStore 或自签工具侧载）。
-- **Android**：已签名 `.apk`（位于对应版本的 `*-android` Release，支持应用内检查更新与覆盖安装）。
-- **macOS (Apple Silicon)**：`.dmg` 镜像，拖入「应用程序」即可；首次运行如遇未公证提示，在终端执行一次 `xattr -cr /Applications/i短剧.app`。
-- **Windows (x64)**：绿色便携 `.zip`，解压后直接双击 `iduanju_desktop.exe` 运行。
-
-安装后请在「我的 → 插件 / TVBox 配置 / 小说 / Telegram 频道」中导入你自己的内容。**本仓库与 Releases 均不提供任何插件或源。**
-
-## 交流群
-
-使用问题、反馈与新版本通知：[Telegram 交流群](https://t.me/iduanjuapp)
-
-## 免责声明
-
-- 本项目是一个通用的播放与阅读框架，仅供个人学习与技术研究使用，**不内置、不提供、不存储、不分发**任何视频、音频、图片、小说、漫画内容，也不提供任何插件、片源或书源。
-- 通过插件、订阅或配置导入的一切内容均由使用者自行选择和负责，与本项目及作者无关。
-- 所有内容版权归原站点和权利人所有。使用时请遵守相关服务条款及你所在地的法律法规，由此产生的一切后果由使用者自行承担。
-- 如有权利人认为项目存在侵权问题，请提 Issue 联系处理。
-
-## 许可证
-
-[GPL-3.0](LICENSE)。第三方组件及其许可见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
-
-**禁止付费分发**：本项目是免费软件，作者不授权任何人以收费方式出售、分发本 App 或其代码。任何衍生作品都必须以 GPL-3.0 公开源代码。
+项目沿用上游 [GPL-3.0](LICENSE) 许可，第三方组件见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。保留上游署名和许可证；本 fork 免费提供，请警惕冒充官方的收费售卖。

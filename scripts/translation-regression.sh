@@ -43,7 +43,7 @@ SIM=${SIM_INFO%%$'\t'*}
 STATE=${SIM_INFO#*$'\t'}
 printf 'Testing SDK %s on simulator %s (%s)\n' "$SDK_VERSION" "$SIM" "$STATE"
 if [ "$STATE" != "Booted" ]; then xcrun simctl boot "$SIM" || true; fi
-python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=300)' "$SIM"
+python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=600)' "$SIM"
 TEST_SELECTION=(
   -only-testing:STVTests/AppUpdaterTests
   -only-testing:STVTests/NovelTranslationClientTests

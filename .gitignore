@@ -5,6 +5,8 @@ build/
 dist/
 *.ipa
 *.app.zip
+__pycache__/
+*.py[cod]
 xcuserdata/
 .DS_Store
 .fixtures/
@@ -18,7 +20,7 @@ xcuserdata/
 # Local native source compatibility evidence and Python fixture cache
 /artifacts/source-compat/
 /scripts/source-compat/__pycache__/
-/android/app/src/androidTest/assets/source-compat/filter-sources.json
+/.fixtures/source-compat/filter-sources.json
 
 # CPython runtime unpacked by scripts/fetch-ios-python.sh
 /third_party/python-ios/
@@ -34,6 +36,3 @@ xcuserdata/
 /tablet-redesign/
 /suban/
 /vibe_images/
-
-# IDE (IntelliJ/Android Studio) Kotlin output kept alongside sources
-/android/core/bin/

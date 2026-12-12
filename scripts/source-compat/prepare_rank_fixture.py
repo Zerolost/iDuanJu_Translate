@@ -6,6 +6,6 @@ import argparse,json,pathlib
 p=argparse.ArgumentParser(description=__doc__);p.add_argument("collection",type=pathlib.Path);a=p.parse_args()
 items=json.loads(a.collection.read_text());wanted=["七猫小说","米读小说"]
 selected=[next(x for x in items if x.get("bookSourceName")==name) for name in wanted]
-out=pathlib.Path(__file__).resolve().parents[2]/"android/app/src/androidTest/assets/source-compat/filter-sources.json"
+out=pathlib.Path(__file__).resolve().parents[2]/".fixtures/source-compat/filter-sources.json"
 out.parent.mkdir(parents=True,exist_ok=True);out.write_text(json.dumps(selected,ensure_ascii=False,indent=2))
 print(str(out));print("Private test fixture only. Do not publish without reviewing source author licenses.")

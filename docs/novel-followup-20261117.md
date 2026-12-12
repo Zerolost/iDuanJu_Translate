@@ -1,5 +1,7 @@
 # 番茄、书旗及小说统一主题验收
 
+> 上游历史记录（2026-11-17）：以下测试、截图、产物与发布结果保留当时事实，不是本 fork 当前分支的验收结论或发布授权。本 fork 只维护 iOS / iPadOS，工程生成、编译、测试与出包均在 GitHub Actions 执行；Release 仅在用户明确要求时发布。
+
 本轮继续使用用户提供的合集 1335，快照 SHA-256 为 `874efe33cbe38b7dcf830704b5bd0614b9485fe1974a20d9c09030ebec07df30`。不把原始第三方书源、正文、设备状态或登录信息提交到仓库。
 
 ## 真实来源验证
@@ -44,12 +46,13 @@ iOS 的榜单不再自带独立红色主题；搜索与榜单复用书籍行，�
 
 Android 原生截图已从 [44024121759](https://github.com/my-name-is-alan/iDuanJu/actions/runs/44024121759) 下载并检查。该次 Android 实网测试再次取得上述两本书的相同目录数和前三章长度，3 章离线回读、浅深色界面操作均通过；测试截图导出管道也已修复。
 
-<img src="screenshots/novel-android-download.png" width="240" alt="Android 深色缓存下载">
-<img src="screenshots/novel-android-sources.png" width="240" alt="Android 浅色书源配置">
+本 fork 不再保留 Android 截图；上面的上游 Actions 链接仅作为历史证据入口，不代表本 fork 已重新验收。
 
-## 复现
+## 复现（上游历史，不是本 fork 入口）
 
-Android：先将合集保存到本地，不提交文件。
+以下命令保留上游当时的 Android 验证方式，相关工程与 Kotlin 脚本已从本 fork 移除，不应在本 fork 执行。当前 iOS 验证须在 GitHub Actions 中进行，不提交原始合集或私有夹具。
+
+当时 Android 验证先将合集保存到本地，不提交文件：
 
 ```powershell
 .\android\gradlew.bat -p android :core:test :core:novelProbeClasspath -I "$PWD/scripts/novel-validation/kotlin.init.gradle" -PnovelClasspathFile="$PWD/work/novel-classpath.txt"
@@ -58,4 +61,4 @@ java -Xmx256m -cp $cp app.iduanju.core.NovelCollectionProbe work/1335.json 8 liv
 java -Xmx256m -cp $cp app.iduanju.core.NovelCollectionProbe work/1335.json 9 live
 ```
 
-索引 8/9 仅适用于记录的合集快照。Swift/macOS 和双端原生主题操作使用 `novel source validation` Actions；Android 模拟器测试用 `:app:connectedDebugAndroidTest`。
+索引 8/9 仅适用于记录的合集快照。当时 Swift/macOS 和双端原生主题操作使用上游 `novel source validation` Actions；Android 模拟器测试用 `:app:connectedDebugAndroidTest`。这些名称与命令均为历史记录，不是本 fork 的现役入口。

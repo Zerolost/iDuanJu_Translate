@@ -1,4 +1,4 @@
-name: package
+name: iOS validation and package
 
 on:
   workflow_dispatch:
@@ -6,7 +6,24 @@ on:
 permissions:
   contents: read
 
+env:
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+
 jobs:
+  repository-validation:
+    name: repository and gate validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate workflow definitions
+        uses: docker://rhysd/actionlint:1.7.7
+      - name: Validate Python and shell syntax
+        run: |
+          python3 -m compileall -q scripts .github/scripts
+          while IFS= read -r script; do bash -n "$script"; done < <(git ls-files 'scripts/*.sh' 'scripts/**/*.sh')
+      - name: Prove the native gate rejects skipped, failed, and missing tests
+        run: python3 scripts/test-translation-gate.py
   ios:
     name: unsigned iOS package
     needs: translation-validation
@@ -31,6 +48,12 @@ jobs:
           STV_RUN_TESTS: '0'
           STV_BUILD_SIMULATOR: '0'
         run: scripts/package.sh "$RUNNER_TEMP/dist"
+      - name: Verify unsigned device package
+        run: |
+          shopt -s nullglob
+          packages=("$RUNNER_TEMP"/dist/*.ipa)
+          [[ ${#packages[@]} -eq 1 ]]
+          python3 scripts/verify-ios-package.py "${packages[0]}"
       - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -51,10 +74,13 @@ jobs:
           name: ios-unsigned
           path: |
             ${{ runner.temp }}/dist/*.ipa
+            ${{ runner.temp }}/dist/*.verification.json
+            ${{ runner.temp }}/dist/SHA256SUMS.txt
           if-no-files-found: error
 
   translation-validation:
     name: native translation regression
+    needs: repository-validation
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:

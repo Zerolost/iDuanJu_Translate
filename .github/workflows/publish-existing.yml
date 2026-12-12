@@ -1,8 +1,13 @@
-name: publish existing iOS package
+name: publish confirmed iOS release
 
 on:
   workflow_dispatch:
     inputs:
+      confirm_publish:
+        description: Publish only after the repository owner explicitly authorizes this release
+        type: boolean
+        required: true
+        default: false
       build_run:
         description: Successful iOS package run already merged into main
         required: true
@@ -28,6 +33,7 @@ permissions:
 
 jobs:
   publish:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_publish }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -62,34 +68,29 @@ jobs:
           PY
           SHA=$(python3 -c 'import json; print(json.load(open("run.json"))["head_sha"])')
           git merge-base --is-ancestor "$SHA" origin/main
+          git checkout --detach "$SHA"
+          gh run download "$BUILD_RUN" -n translation-native-readable -D dist/native
+          python3 scripts/verify-translation-results.py dist/native
           gh run download "$BUILD_RUN" -n ios-unsigned -D dist/ios
       - name: Verify IPA and prepare checksum
         shell: bash
         run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(dist/ios/*.ipa)
+          [[ ${#packages[@]} -eq 1 ]]
+          GITHUB_SHA="$BUILD_SHA" python3 scripts/verify-ios-package.py "${packages[0]}"
           python3 - <<'PY'
-          import hashlib, os, pathlib, plistlib, re, zipfile
+          import json, os, pathlib
           from typing import Any
-          ipa_files: list[pathlib.Path] = list(pathlib.Path('dist/ios').glob('*.ipa'))
-          assert len(ipa_files) == 1, f'Expected one IPA, found {ipa_files}'
-          ipa: pathlib.Path = ipa_files[0]
-          with zipfile.ZipFile(ipa) as archive:
-              assert archive.testzip() is None
-              info_path: str = 'Payload/STV.app/Info.plist'
-              info: dict[str, Any] = plistlib.loads(archive.read(info_path))
-              assert info['CFBundleIdentifier'] == 'com.local.STV'
-              assert 'iPhoneOS' in info['CFBundleSupportedPlatforms']
-              executable: str = 'Payload/STV.app/' + str(info['CFBundleExecutable'])
-              assert archive.getinfo(executable).file_size > 0
-          version: str = str(info['CFBundleShortVersionString'])
-          build: str = str(info['CFBundleVersion'])
-          assert re.fullmatch(r'\d+\.\d+(?:\.\d+)?', version)
-          assert re.fullmatch(r'\d+', build)
-          digest: str = hashlib.sha256(ipa.read_bytes()).hexdigest()
-          pathlib.Path('dist/ios/SHA256SUMS.txt').write_text(f'{digest}  {ipa.name}\n')
+          reports: list[pathlib.Path] = list(pathlib.Path('dist/ios').glob('*.verification.json'))
+          assert len(reports) == 1
+          report: dict[str, Any] = json.loads(reports[0].read_text())
+          version: str = report['version']
+          build: str = report['build']
           with open(os.environ['GITHUB_ENV'], 'a') as out:
               out.write(f'IOS_VERSION={version}\nIOS_BUILD={build}\n')
               out.write(f'IOS_TAG=v{version}b{build}-{os.environ["SUFFIX"]}\n')
-          print(f'Validated {ipa.name}: iOS {version} build {build}; SHA256 {digest}')
           PY
       - name: Publish verified iOS release
         shell: bash

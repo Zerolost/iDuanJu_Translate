@@ -12,8 +12,8 @@ body:
     id: os-version
     attributes:
       label: 系统版本
-      description: 例如 Android 14、iOS 17.5。
-      placeholder: Android 14
+      description: 例如 iOS 26.2、iPadOS 26.2。
+      placeholder: iOS 26.2
     validations:
       required: true
   - type: input
