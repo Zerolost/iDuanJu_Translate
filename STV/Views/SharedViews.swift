@@ -94,6 +94,7 @@ enum Route: Hashable {
     case tgManage
     case tgRules
     case tgSearch(String?)
+    case tgChannel(String, Int?)
     case downloads
     case tdlib
     case mangaHome
@@ -146,6 +147,7 @@ extension View {
             case .tgManage: TGManageView()
             case .tgRules: TGRulesView()
             case .tgSearch(let c): TGSearchView(channel: c)
+            case .tgChannel(let u, let mid): TGChannelPreviewView(username: u, focusMsgId: mid)
             case .downloads: DownloadsView()
             case .tdlib: TDLibSettingsView()
             case .mangaHome: MangaHomeView()

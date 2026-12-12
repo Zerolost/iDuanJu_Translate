@@ -57,6 +57,12 @@ struct TGLinkPreview: Codable, Hashable {
     var url: String = ""
 }
 
+struct TGTextLink: Codable, Hashable {
+    var offset: Int
+    var length: Int
+    var url: String
+}
+
 struct TGPost: Codable, Hashable, Identifiable {
     var channel: String
     var msgId: Int
@@ -65,31 +71,108 @@ struct TGPost: Codable, Hashable, Identifiable {
     var text: String = ""
     var media: [TGMedia] = []
     var links: [String] = []
+    var textLinks: [TGTextLink] = []
     var buttons: [TGButton] = []
     var preview: TGLinkPreview? = nil
     var views: String = ""
     var forwardedFrom: String = ""
     var isService = false
+
+    init(
+        channel: String,
+        msgId: Int,
+        date: Date? = nil,
+        author: String = "",
+        text: String = "",
+        media: [TGMedia] = [],
+        links: [String] = [],
+        textLinks: [TGTextLink] = [],
+        buttons: [TGButton] = [],
+        preview: TGLinkPreview? = nil,
+        views: String = "",
+        forwardedFrom: String = "",
+        isService: Bool = false
+    ) {
+        self.channel = channel
+        self.msgId = msgId
+        self.date = date
+        self.author = author
+        self.text = text
+        self.media = media
+        self.links = links
+        self.textLinks = textLinks
+        self.buttons = buttons
+        self.preview = preview
+        self.views = views
+        self.forwardedFrom = forwardedFrom
+        self.isService = isService
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case channel, msgId, date, author, text, media, links, textLinks, buttons, preview, views, forwardedFrom, isService
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        channel = try c.decode(String.self, forKey: .channel)
+        msgId = try c.decode(Int.self, forKey: .msgId)
+        date = try c.decodeIfPresent(Date.self, forKey: .date)
+        author = try c.decodeIfPresent(String.self, forKey: .author) ?? ""
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        media = try c.decodeIfPresent([TGMedia].self, forKey: .media) ?? []
+        links = try c.decodeIfPresent([String].self, forKey: .links) ?? []
+        textLinks = try c.decodeIfPresent([TGTextLink].self, forKey: .textLinks) ?? []
+        buttons = try c.decodeIfPresent([TGButton].self, forKey: .buttons) ?? []
+        preview = try c.decodeIfPresent(TGLinkPreview.self, forKey: .preview)
+        views = try c.decodeIfPresent(String.self, forKey: .views) ?? ""
+        forwardedFrom = try c.decodeIfPresent(String.self, forKey: .forwardedFrom) ?? ""
+        isService = try c.decodeIfPresent(Bool.self, forKey: .isService) ?? false
+    }
+
     var id: String { channel.lowercased() + "/\(msgId)" }
     var permalink: String { "https://t.me/\(channel)/\(msgId)" }
     /// Domains of every outgoing link (text links, buttons, preview).
     var linkDomains: [String] {
-        (links + buttons.map(\.url) + [preview?.url ?? ""]).compactMap { URL(string: $0)?.host?.lowercased() }
+        (links + textLinks.map(\.url) + buttons.map(\.url) + [preview?.url ?? ""]).compactMap { URL(string: $0)?.host?.lowercased() }
     }
     /// Bot deep links (`t.me/<bot>?start=<payload>`) found in the post.
-    var botLinks: [TGBotLink] { (links + buttons.map(\.url)).compactMap(TGBotLink.init(url:)) }
+    var botLinks: [TGBotLink] {
+        var seen = Set<TGBotLink>()
+        return (links + textLinks.map(\.url) + buttons.map(\.url))
+            .compactMap(TGBotLink.init(url:))
+            .filter { seen.insert($0).inserted }
+    }
 }
 
-/// `https://t.me/somebot?start=payload`. Opening it as the user needs TDLib (sendBotStartMessage);
-/// without a TDLib session the app only offers 「在 Telegram 中打开」.
+/// `https://t.me/somebot?start=payload` (or `?startapp=payload`, `tg://resolve?domain=somebot&start=payload`).
+/// Opening it as the user needs TDLib (sendBotStartMessage); without a TDLib session the app offers 「在 Telegram 中打开」.
 struct TGBotLink: Hashable, Codable {
     var bot: String
     var payload: String
+    init(bot: String, payload: String) {
+        self.bot = bot
+        self.payload = payload
+    }
     init?(url: String) {
-        guard let c = URLComponents(string: url), let h = c.host?.lowercased(), h == "t.me" || h == "telegram.me",
-              let start = c.queryItems?.first(where: { $0.name == "start" })?.value else { return nil }
-        let name = c.path.split(separator: "/").first.map(String.init) ?? ""
-        guard name.lowercased().hasSuffix("bot") else { return nil }
+        guard let c = URLComponents(string: url) else { return nil }
+        let scheme = c.scheme?.lowercased() ?? ""
+        let items = c.queryItems ?? []
+        guard let start = items.first(where: { $0.name.lowercased() == "start" || $0.name.lowercased() == "startapp" })?.value else {
+            return nil
+        }
+        let name: String
+        if scheme == "tg" {
+            let rawAction = (c.host?.isEmpty == false ? c.host : c.path) ?? ""
+            guard rawAction.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "resolve" else { return nil }
+            name = items.first(where: { $0.name.lowercased() == "domain" })?.value ?? ""
+        } else {
+            guard let h = c.host?.lowercased(), TGDeepLink.isTelegramWebHost(h) else { return nil }
+            let segs = c.path.split(separator: "/").map(String.init)
+            let hasStartApp = items.contains { $0.name.lowercased() == "startapp" }
+            guard segs.count == 1 || (segs.count == 2 && hasStartApp) else { return nil }
+            name = segs[0]
+        }
+        guard TGDeepLink.isValidUsername(name), name.lowercased().hasSuffix("bot") else { return nil }
         bot = name; payload = start
     }
     var tgURL: URL? { URL(string: "tg://resolve?domain=\(bot)&start=\(payload)") }

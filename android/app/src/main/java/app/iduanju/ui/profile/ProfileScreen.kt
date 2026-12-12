@@ -67,6 +67,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
     var loginPluginId by remember { mutableStateOf<String?>(null) }
     var confirmLogoutPlugin by remember { mutableStateOf<Pair<String, String>?>(null) }
     var editUpdateMirror by remember { mutableStateOf(false) }
+    var showReleaseList by remember { mutableStateOf(false) }
     var backupBusy by remember { mutableStateOf(false) }
     // Most rows sit far above the footer that shows the outcome, so it is also announced as a toast.
     val notify: (String) -> Unit = { message = it; GlassToast.show(it, long = true) }
@@ -245,6 +246,12 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
                 scope.launch { up.manualCheck()?.let(notify) }
             }
             RowDivider()
+            LinkRow(
+                "版本列表与回退",
+                ProfileIcons.update,
+                sub = "查看所有 Android 历史版本，更新异常时可下载旧版回退",
+            ) { showReleaseList = true }
+            RowDivider()
             SwitchRow(
                 "自动检测更新",
                 ProfileIcons.update,
@@ -406,6 +413,10 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
                 }
             },
         )
+    }
+
+    if (showReleaseList) {
+        app.iduanju.update.ReleaseListDialog(ia.updater) { showReleaseList = false }
     }
 
     if (editUpdateMirror) {
@@ -607,7 +618,7 @@ private fun AppearanceRows() {
         GlassAlert(
             onDismissRequest = { confirmTvSwitch = false },
             title = "切换为电视版界面？",
-            message = "将进入横屏遥控器布局。在触屏手机/平板上可随时点击右上角「返回手机版」，或在「我的」页一键切回。",
+            message = "将进入横屏遥控器布局。随时可在左侧栏「我的 → 切换为触屏手机/平板界面」一键切回。",
             actions = listOf(
                 DialogAction("进入电视版", ButtonTone.Primary) {
                     confirmTvSwitch = false

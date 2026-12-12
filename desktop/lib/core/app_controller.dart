@@ -7,11 +7,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'ffi_bridge.dart';
+import 'http_proxy_override.dart';
 import 'models.dart';
 import 'novel_models.dart';
+import 'tg_models.dart';
 
 part 'controller/app_controller_sources.dart';
 part 'controller/app_controller_novel.dart';
@@ -19,8 +22,9 @@ part 'controller/app_controller_discover.dart';
 part 'controller/app_controller_playback.dart';
 part 'controller/app_controller_comic_music.dart';
 part 'controller/app_controller_plugins.dart';
+part 'controller/app_controller_telegram.dart';
 
-enum NavTab { home, discover, player, tvbox, comic, novel, music, plugins }
+enum NavTab { home, discover, player, tvbox, comic, novel, music, telegram, plugins }
 
 class PendingDomainAuthRequest {
   final String pluginId;
@@ -54,13 +58,13 @@ class AppController extends ChangeNotifier {
   bool musicNowPlayingOpen = false;
   int musicSubTab = 0; // 0: 发现, 1: 排行, 2: 典藏, 3: 正在播放, 4: 音源
   Rect? _savedWindowBounds;
+  bool? _verticalModeBeforeMini;
+  bool _quitting = false;
   String? toastMessage;
   Timer? _toastTimer;
   String? _activeStreamUrl;
   Map<String, String> _activeStreamHeaders = const {};
-  static const MethodChannel _floatingChannel = MethodChannel(
-    'app.iduanju/floating_player',
-  );
+  static const MethodChannel _floatingChannel = MethodChannel('app.iduanju/floating_player');
 
   // Overlay Detail & Actor Profile pages (preserves underlying tab scroll position)
   MediaDetail? inspectingDetail;
@@ -217,8 +221,13 @@ class AppController extends ChangeNotifier {
   PendingDomainAuthRequest? pendingDomainAuth;
   AppReleaseInfo? availableUpdate;
   bool checkingUpdate = false;
-  String get appVersion =>
-      (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.19';
+  bool showReleaseListModal = false;
+  bool loadingReleaseList = false;
+  String? releaseListError;
+  List<AppReleaseInfo> releaseList = const [];
+  bool isInstalledWindows = false;
+  String? installingReleaseTag;
+  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.26';
   final Map<String, Future<bool>> _inflightDomainAuth = {};
   final Map<String, DateTime> _deniedDomainAuthUntil = {};
   Future<void> _domainDialogSerial = Future.value();
@@ -269,7 +278,14 @@ class AppController extends ChangeNotifier {
   String currentLyricsSource = '';
   bool searchingMusic = false;
   String musicSearchQuery = '';
+  List<MusicPlaylist> musicSearchPlaylists = [];
+  String musicPlaylistSearchQuery = '';
+  bool searchingMusicPlaylists = false;
+  int musicPlaylistSearchOnlineSources = 0;
+  int _musicPlaylistSearchGen = 0;
   int musicSearchTrigger = 0;
+  MusicTrack? pendingAlbumTrack;
+  int musicAlbumTrigger = 0;
   double musicVolume = 1.0;
   bool musicMuted = false;
   DateTime? _musicInterruptedAt;
@@ -292,14 +308,55 @@ class AppController extends ChangeNotifier {
   List<MediaItem> searchResults = [];
 
   // Source Speed-Test & Folder Session state
-  final Map<String, int> sourceLatencyMs =
-      {}; // >0 = ok ms, -1 = failed/timeout
+  final Map<String, int> sourceLatencyMs = {}; // >0 = ok ms, -1 = failed/timeout
   bool testingSourceSpeed = false;
   String? editingHomeFolderId;
   bool openFolderEditorOnManage = false;
   List<MediaItem> searchSuggestions = [];
   List<MediaItem> hotSearchItems = [];
   bool searchingMedia = false;
+
+  // Telegram Channels & pure-Rust MTProto state
+  List<TgChannel> tgChannels = [];
+  List<TgRule> tgRules = [];
+  String tgFilterMode = 'fold';
+  bool tgHeuristics = true;
+  String tgBaseUrl = '';
+  TdAuthStatus tgAuth = const TdAuthStatus();
+  bool tgFeedLoaded = false;
+  bool loadingTgFeed = false;
+  bool loadingMoreTgFeed = false;
+  String? tgFeedError;
+  Map<String, String> tgChannelErrors = {};
+  String? tgSelectedChannel;
+  int? tgSelectedChatId;
+  String tgSelectedChatTitle = '';
+  List<TgPost> tgPosts = [];
+  Map<String, int> _tgCursors = {};
+  int? _tgSingleBefore;
+  int tgBlockedCount = 0;
+  String tgFeedSource = 'web';
+  String tgSearchQuery = '';
+  bool searchingTg = false;
+  List<TdChat> tgChats = [];
+  bool loadingTgChats = false;
+  int _tgLoadGen = 0;
+  final Set<String> resolvingTgPostKeys = {};
+  final List<TgChannelPreviewSession> tgPreviewStack = [];
+  ({String bot, String payload})? tgBotTarget;
+  String? tgInviteTarget;
+  ({List<String> urls, int initialIndex, String title})? tgImageViewerTarget;
+  bool tgAuthModalOpen = false;
+  bool tgManageModalOpen = false;
+  TgPost? tgSuggestRulePost;
+
+  static bool isDirectPluginId(String pluginId) => pluginId == 'local' || pluginId == 'telegram';
+
+  // Network Proxy diagnostics state
+  String? detectedSystemProxy;
+  bool testingProxy = false;
+  bool? lastProxyTestOk;
+  String? lastProxyTestMessage;
 
   final List<StreamSubscription<dynamic>> _subs = [];
   bool _disposed = false;
@@ -313,25 +370,16 @@ class AppController extends ChangeNotifier {
 
   AppController() {
     videoPlayer = Player(
-      configuration: const PlayerConfiguration(
-        title: 'iDuanJu Video',
-        bufferSize: 64 * 1024 * 1024,
-      ),
+      configuration: const PlayerConfiguration(title: 'iDuanJu Video', bufferSize: 64 * 1024 * 1024),
     );
     videoController = VideoController(
       videoPlayer,
-      configuration: const VideoControllerConfiguration(
-        enableHardwareAcceleration: true,
-      ),
+      configuration: const VideoControllerConfiguration(enableHardwareAcceleration: true),
     );
     unawaited(_configureMpvProperties(useHardware: true));
-    musicPlayer = Player(
-      configuration: const PlayerConfiguration(title: 'iDuanJu Music'),
-    );
+    musicPlayer = Player(configuration: const PlayerConfiguration(title: 'iDuanJu Music'));
     unawaited(_configureAudioMpvProperties(musicPlayer));
-    novelAudioPlayer = Player(
-      configuration: const PlayerConfiguration(title: 'iDuanJu 听书'),
-    );
+    novelAudioPlayer = Player(configuration: const PlayerConfiguration(title: 'iDuanJu 听书'));
     unawaited(_configureAudioMpvProperties(novelAudioPlayer));
     _subs.add(
       novelAudioPlayer.stream.playing.listen((p) {
@@ -422,14 +470,9 @@ class AppController extends ChangeNotifier {
               !_openingVideo &&
               !floatingVideoActive &&
               activeDetail != null &&
-              activeDetail!.pluginId != 'local' &&
+              !isDirectPluginId(activeDetail!.pluginId) &&
               activeLiveChannelTitle == null) {
-            unawaited(
-              _saveCurrentProgress(
-                videoPlayer.state.position,
-                forceCloudReport: true,
-              ),
-            );
+            unawaited(_saveCurrentProgress(videoPlayer.state.position, forceCloudReport: true));
           }
         }
         notifyListeners();
@@ -469,8 +512,7 @@ class AppController extends ChangeNotifier {
         final trimmed = err.trim();
         if (trimmed.isEmpty) return;
         // Ignore benign decoder probe messages once video is actively playing past 1s
-        if (videoFirstFrameReady &&
-            videoPlayer.state.position.inMilliseconds > 1000) {
+        if (videoFirstFrameReady && videoPlayer.state.position.inMilliseconds > 1000) {
           return;
         }
         if (hasActiveVideo && !floatingVideoActive) {
@@ -487,17 +529,12 @@ class AppController extends ChangeNotifier {
     _subs.add(
       videoPlayer.stream.completed.listen((done) {
         if (_disposed) return;
-        if (done &&
-            !_openingVideo &&
-            activeDetail != null &&
-            activeLiveChannelTitle == null) {
+        if (done && !_openingVideo && activeDetail != null && activeLiveChannelTitle == null) {
           final dur = videoPlayer.state.duration;
           final pos = dur > Duration.zero ? dur : videoPlayer.state.position;
           unawaited(_saveCurrentProgress(pos, forceCloudReport: true));
           if (settings.autoNextEpisode) {
-            final eps =
-                activeDetail!.lines.elementAtOrNull(activeLineIndex)?.episodes ??
-                const [];
+            final eps = activeDetail!.lines.elementAtOrNull(activeLineIndex)?.episodes ?? const [];
             if (activeEpisodeIndex + 1 < eps.length) {
               playEpisode(activeLineIndex, activeEpisodeIndex + 1);
             }
@@ -511,9 +548,7 @@ class AppController extends ChangeNotifier {
         if (!videoFirstFrameReady && pos.inMilliseconds >= 50) {
           _checkMarkFirstFrameReady();
         }
-        if (activeDetail != null &&
-            !_openingVideo &&
-            activeLiveChannelTitle == null) {
+        if (activeDetail != null && !_openingVideo && activeLiveChannelTitle == null) {
           final now = DateTime.now();
           if (videoPlayer.state.playing) {
             if (_episodeWatchTickAt != null) {
@@ -525,8 +560,7 @@ class AppController extends ChangeNotifier {
             _episodeWatchTickAt = now;
           }
           if (pos.inMilliseconds > 0 &&
-              (_lastProgressSaveAt == null ||
-                  now.difference(_lastProgressSaveAt!).inSeconds >= 5)) {
+              (_lastProgressSaveAt == null || now.difference(_lastProgressSaveAt!).inSeconds >= 5)) {
             _lastProgressSaveAt = now;
             unawaited(_saveCurrentProgress(pos));
           }
@@ -579,8 +613,7 @@ class AppController extends ChangeNotifier {
         await _setMpvProp(platform, 'demuxer-max-back-bytes', '33554432');
         await _setMpvProp(platform, 'demuxer-readahead-secs', '30');
         await _setMpvProp(platform, 'network-timeout', '30');
-        const lavfReconnect =
-            'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=3';
+        const lavfReconnect = 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=3';
         await _setMpvProp(platform, 'demuxer-lavf-o', lavfReconnect);
         await _setMpvProp(platform, 'stream-lavf-o', lavfReconnect);
       }
@@ -598,21 +631,14 @@ class AppController extends ChangeNotifier {
         lower.contains('eof');
   }
 
-  static bool isEpisodeCacheEntryValid(
-    PlayResult result,
-    DateTime fetchedAt,
-    DateTime now,
-  ) {
+  static bool isEpisodeCacheEntryValid(PlayResult result, DateTime fetchedAt, DateTime now) {
     if (result.streams.isEmpty) return false;
     if (now.difference(fetchedAt).inMinutes >= 8) return false;
     if (result.isExpiredAt(now)) return false;
     return true;
   }
 
-  static String formatPlaybackFailureMessage(
-    String rawErr, {
-    String? proxyReason,
-  }) {
+  static String formatPlaybackFailureMessage(String rawErr, {String? proxyReason}) {
     final trimmed = rawErr.trim();
     final reason = proxyReason?.trim();
     if (reason != null && reason.isNotEmpty) {
@@ -625,20 +651,14 @@ class AppController extends ChangeNotifier {
     final err = _pendingOpenError;
     _pendingOpenError = null;
     _awaitingOpenResult = false;
-    if (err != null &&
-        err.isNotEmpty &&
-        !_disposed &&
-        gen == _playGen &&
-        !floatingVideoActive) {
+    if (err != null && err.isNotEmpty && !_disposed && gen == _playGen && !floatingVideoActive) {
       unawaited(_handlePlaybackFailure(err, gen));
     }
   }
 
   Future<String?> _queryProxyLastError(String? url) async {
     if (core == null || url == null || url.isEmpty) return null;
-    final isLocalProxy =
-        url.startsWith('http://127.0.0.1:') ||
-        url.startsWith('http://localhost:');
+    final isLocalProxy = url.startsWith('http://127.0.0.1:') || url.startsWith('http://localhost:');
     if (!isLocalProxy) return null;
     try {
       final res = await core!.invoke('proxy.last_error', {'url': url});
@@ -666,23 +686,14 @@ class AppController extends ChangeNotifier {
   }
 
   void _checkMarkFirstFrameReady() {
-    if (_disposed ||
-        _openingVideo ||
-        videoFirstFrameReady ||
-        loadingPlayer ||
-        !hasActiveVideo) {
+    if (_disposed || _openingVideo || videoFirstFrameReady || loadingPlayer || !hasActiveVideo) {
       return;
     }
     final w = videoPlayer.state.width ?? videoPlayer.state.videoParams.w ?? 0;
     final h = videoPlayer.state.height ?? videoPlayer.state.videoParams.h ?? 0;
     final pos = videoPlayer.state.position;
     final buffering = videoPlayer.state.buffering;
-    if (shouldMarkFirstFrameReady(
-      width: w,
-      height: h,
-      position: pos,
-      buffering: buffering,
-    )) {
+    if (shouldMarkFirstFrameReady(width: w, height: h, position: pos, buffering: buffering)) {
       videoFirstFrameReady = true;
       playerBuffering = buffering;
       _blackScreenWatchdog?.cancel();
@@ -693,25 +704,16 @@ class AppController extends ChangeNotifier {
 
   void _armBlackScreenWatchdog(int gen, {int stage = 0}) {
     _blackScreenWatchdog?.cancel();
-    final wait = stage == 0
-        ? const Duration(milliseconds: 6500)
-        : const Duration(milliseconds: 11500);
+    final wait = stage == 0 ? const Duration(milliseconds: 6500) : const Duration(milliseconds: 11500);
     _blackScreenWatchdog = Timer(wait, () {
-      if (_disposed ||
-          gen != _playGen ||
-          videoFirstFrameReady ||
-          loadingPlayer ||
-          floatingVideoActive) {
+      if (_disposed || gen != _playGen || videoFirstFrameReady || loadingPlayer || floatingVideoActive) {
         return;
       }
-      if (!hasActiveVideo ||
-          _activeStreamUrl == null ||
-          _activeStreamUrl!.isEmpty) {
+      if (!hasActiveVideo || _activeStreamUrl == null || _activeStreamUrl!.isEmpty) {
         return;
       }
       final w = videoPlayer.state.width ?? videoPlayer.state.videoParams.w ?? 0;
-      final h =
-          videoPlayer.state.height ?? videoPlayer.state.videoParams.h ?? 0;
+      final h = videoPlayer.state.height ?? videoPlayer.state.videoParams.h ?? 0;
       final pos = videoPlayer.state.position;
       // Only trigger quick GPU black-screen fallback when playback is already advancing without video dimensions.
       if (!usingSoftwareFallback && pos > Duration.zero && (w == 0 || h == 0)) {
@@ -742,9 +744,7 @@ class AppController extends ChangeNotifier {
   /// Avoid forwarding plugin upstream `httpHeaders` (especially `Host`) to our own 127.0.0.1 loopback proxy,
   /// since Rust `ProxyServer` already injects all upstream headers & cookies cleanly.
   Media _buildVideoMedia(String url, Map<String, String> headers) {
-    final isLocalProxy =
-        url.startsWith('http://127.0.0.1:') ||
-        url.startsWith('http://localhost:');
+    final isLocalProxy = url.startsWith('http://127.0.0.1:') || url.startsWith('http://localhost:');
     if (isLocalProxy || headers.isEmpty) {
       return Media(url);
     }
@@ -770,10 +770,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _fallbackToSoftwareDecode(int gen) async {
-    if (_disposed ||
-        gen != _playGen ||
-        _activeStreamUrl == null ||
-        _activeStreamUrl!.isEmpty) {
+    if (_disposed || gen != _playGen || _activeStreamUrl == null || _activeStreamUrl!.isEmpty) {
       return;
     }
     usingSoftwareFallback = true;
@@ -787,9 +784,7 @@ class AppController extends ChangeNotifier {
     try {
       await videoPlayer.stop();
       _awaitingOpenResult = true;
-      await videoPlayer.open(
-        _buildVideoMedia(_activeStreamUrl!, _activeStreamHeaders),
-      );
+      await videoPlayer.open(_buildVideoMedia(_activeStreamUrl!, _activeStreamHeaders));
       await videoPlayer.setRate(effectiveVideoRate);
     } catch (_) {}
     _openingVideo = false;
@@ -807,10 +802,7 @@ class AppController extends ChangeNotifier {
     if (_disposed || gen != _playGen) return;
 
     // 1) Pure hardware-decoder errors keep current quality and switch to software decode first.
-    if (!isOpenErr &&
-        !usingSoftwareFallback &&
-        _activeStreamUrl != null &&
-        _activeStreamUrl!.isNotEmpty) {
+    if (!isOpenErr && !usingSoftwareFallback && _activeStreamUrl != null && _activeStreamUrl!.isNotEmpty) {
       await _fallbackToSoftwareDecode(gen);
       return;
     }
@@ -819,10 +811,9 @@ class AppController extends ChangeNotifier {
     //    and automatically re-resolve fresh URLs via plugin.play once before surfacing an error.
     if (isOpenErr &&
         activeDetail != null &&
-        activeDetail!.pluginId != 'local' &&
+        !isDirectPluginId(activeDetail!.pluginId) &&
         activeLiveChannelTitle == null) {
-      final cacheKey =
-          '${activeDetail!.sid}:$activeLineIndex:$activeEpisodeIndex';
+      final cacheKey = '${activeDetail!.sid}:$activeLineIndex:$activeEpisodeIndex';
       _episodePlayCache.remove(cacheKey);
       prebufferedEpisodeKeys.remove(cacheKey);
       if (!_retriedFreshPlay) {
@@ -848,10 +839,7 @@ class AppController extends ChangeNotifier {
     }
 
     // 4) Last-resort software decode fallback only when failure wasn't a confirmed proxy HTTP error.
-    if (!usingSoftwareFallback &&
-        proxyReason == null &&
-        _activeStreamUrl != null &&
-        _activeStreamUrl!.isNotEmpty) {
+    if (!usingSoftwareFallback && proxyReason == null && _activeStreamUrl != null && _activeStreamUrl!.isNotEmpty) {
       await _fallbackToSoftwareDecode(gen);
       return;
     }
@@ -862,17 +850,12 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _resetVideoStageForNewPlayback({
-    bool clearPlayCache = false,
-  }) async {
+  Future<void> _resetVideoStageForNewPlayback({bool clearPlayCache = false}) async {
     if (!_openingVideo &&
         activeDetail != null &&
-        activeDetail!.pluginId != 'local' &&
+        !isDirectPluginId(activeDetail!.pluginId) &&
         activeLiveChannelTitle == null) {
-      await _saveCurrentProgress(
-        videoPlayer.state.position,
-        forceCloudReport: true,
-      );
+      await _saveCurrentProgress(videoPlayer.state.position, forceCloudReport: true);
     }
     _playGen++;
     _blackScreenWatchdog?.cancel();
@@ -903,9 +886,7 @@ class AppController extends ChangeNotifier {
 
   Future<dynamic> _handleFloatingMethodCall(MethodCall call) async {
     if (_disposed) return null;
-    final args = (call.arguments is Map)
-        ? Map<String, dynamic>.from(call.arguments as Map)
-        : const <String, dynamic>{};
+    final args = (call.arguments is Map) ? Map<String, dynamic>.from(call.arguments as Map) : const <String, dynamic>{};
     switch (call.method) {
       case 'onSelectEpisode':
         final idx = (args['index'] as num?)?.toInt();
@@ -922,10 +903,7 @@ class AppController extends ChangeNotifier {
         final posMs = (args['positionMs'] as num?)?.toInt() ?? 0;
         final durMs = (args['durationMs'] as num?)?.toInt() ?? 0;
         if (posMs > 0) {
-          await _saveCurrentProgress(
-            Duration(milliseconds: posMs),
-            overrideDurationMs: durMs,
-          );
+          await _saveCurrentProgress(Duration(milliseconds: posMs), overrideDurationMs: durMs);
         }
         return true;
       case 'onRestoreToMain':
@@ -952,10 +930,7 @@ class AppController extends ChangeNotifier {
           _pendingOpenError = null;
           await videoPlayer.stop();
           _awaitingOpenResult = true;
-          await videoPlayer.open(
-            _buildVideoMedia(_activeStreamUrl!, _activeStreamHeaders),
-            play: playing,
-          );
+          await videoPlayer.open(_buildVideoMedia(_activeStreamUrl!, _activeStreamHeaders), play: playing);
           await videoPlayer.setRate(effectiveVideoRate);
           if (posMs > 800) {
             await Future<void>.delayed(const Duration(milliseconds: 220));
@@ -975,10 +950,7 @@ class AppController extends ChangeNotifier {
         final posMs = (args['positionMs'] as num?)?.toInt() ?? 0;
         floatingVideoActive = false;
         if (posMs > 0) {
-          await _saveCurrentProgress(
-            Duration(milliseconds: posMs),
-            forceCloudReport: true,
-          );
+          await _saveCurrentProgress(Duration(milliseconds: posMs), forceCloudReport: true);
         }
         _maybeResumeMusicAfterVideo();
         notifyListeners();
@@ -999,9 +971,7 @@ class AppController extends ChangeNotifier {
           _pendingOpenError = null;
           await videoPlayer.stop();
           _awaitingOpenResult = true;
-          await videoPlayer.open(
-            _buildVideoMedia(_activeStreamUrl!, _activeStreamHeaders),
-          );
+          await videoPlayer.open(_buildVideoMedia(_activeStreamUrl!, _activeStreamHeaders));
           await videoPlayer.setRate(effectiveVideoRate);
           _openingVideo = false;
           _flushPendingOpenError(gen);
@@ -1028,19 +998,16 @@ class AppController extends ChangeNotifier {
       playbackSpeed = settings.defaultPlaybackSpeed.clamp(0.5, 3.0);
       videoVolume = settings.videoVolume.clamp(0.0, 1.0).toDouble();
       videoMuted = videoVolume <= 0.001;
-      unawaited(
-        videoPlayer.setVolume(effectiveVideoVolume * 100.0).catchError((_) {}),
-      );
+      unawaited(videoPlayer.setVolume(effectiveVideoVolume * 100.0).catchError((_) {}));
+      musicVolume = settings.musicVolume.clamp(0.0, 1.0).toDouble();
+      musicMuted = musicVolume <= 0.001;
+      unawaited(musicPlayer.setVolume(effectiveMusicVolume * 100.0).catchError((_) {}));
       await _configureMpvProperties(useHardware: settings.hardwareDecode);
       await _applyMusicEqPreset(settings.musicEqPreset);
       if (!settings.onboardingCompleted) {
-        if (plugins.isNotEmpty ||
-            maccmsSites.isNotEmpty ||
-            musicPlugins.isNotEmpty) {
+        if (plugins.isNotEmpty || maccmsSites.isNotEmpty || musicPlugins.isNotEmpty) {
           // Existing users who already configured sources skip first-launch guide silently
-          unawaited(
-            updateSettings(settings.copyWith(onboardingCompleted: true)),
-          );
+          unawaited(updateSettings(settings.copyWith(onboardingCompleted: true)));
         } else {
           showOnboarding = true;
         }
@@ -1048,13 +1015,15 @@ class AppController extends ChangeNotifier {
       initialized = true;
       notifyListeners();
       if (settings.autoCheckUpdate) {
-        unawaited(
-          Future<void>.delayed(const Duration(seconds: 2), () {
-            if (!_disposed && settings.autoCheckUpdate) {
-              unawaited(checkForUpdate(manual: false));
-            }
-          }),
-        );
+        if (Platform.isWindows) {
+          unawaited(
+            Future<void>.delayed(const Duration(seconds: 2), () {
+              if (!_disposed && settings.autoCheckUpdate) {
+                unawaited(checkForUpdate(manual: false));
+              }
+            }),
+          );
+        }
       }
       final first = videoSources.firstOrNull;
       if (first != null) {
@@ -1133,14 +1102,9 @@ class AppController extends ChangeNotifier {
   void dispose() {
     if (!_openingVideo &&
         activeDetail != null &&
-        activeDetail!.pluginId != 'local' &&
+        !isDirectPluginId(activeDetail!.pluginId) &&
         activeLiveChannelTitle == null) {
-      unawaited(
-        _saveCurrentProgress(
-          videoPlayer.state.position,
-          forceCloudReport: true,
-        ),
-      );
+      unawaited(_saveCurrentProgress(videoPlayer.state.position, forceCloudReport: true));
     }
     _disposed = true;
     _toastTimer?.cancel();

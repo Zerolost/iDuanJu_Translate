@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const APP_VERSION: &str = "1.0.19";
+pub const APP_VERSION: &str = "1.0.26";
 pub const PLUGIN_COMPAT_VERSION: &str = "1.6.50";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -681,6 +681,8 @@ pub struct NovelAudioTone {
 #[serde(rename_all = "camelCase")]
 pub struct NovelAudio {
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxied_url: Option<String>,
     #[serde(default)]
     pub headers: HashMap<String, String>,
     #[serde(default)]
@@ -1021,6 +1023,8 @@ pub struct AppSettings {
     pub enable_tvbox: bool,
     #[serde(default)]
     pub enable_maccms: bool,
+    #[serde(default = "default_true")]
+    pub enable_telegram: bool,
     #[serde(default)]
     pub show_adult: bool,
     #[serde(default = "default_cas")]
@@ -1037,10 +1041,14 @@ pub struct AppSettings {
     pub danmaku_top_ratio: f64,
     #[serde(default = "default_dm_font_size")]
     pub danmaku_font_size: f64,
+    #[serde(default = "default_dm_speed")]
+    pub danmaku_speed: f64,
     #[serde(default = "default_playback_speed")]
     pub default_playback_speed: f64,
     #[serde(default = "default_video_volume")]
     pub video_volume: f64,
+    #[serde(default = "default_music_volume")]
+    pub music_volume: f64,
     #[serde(default = "default_true")]
     pub auto_next_episode: bool,
     #[serde(default = "default_prebuffer_episodes")]
@@ -1075,6 +1083,26 @@ pub struct AppSettings {
     pub ignored_update_tag: String,
     #[serde(default)]
     pub last_update_check_ms: i64,
+    #[serde(default = "default_proxy_mode")]
+    pub proxy_mode: String, // "system" | "manual" | "direct"
+    #[serde(default)]
+    pub proxy_url: String,
+    /// Drama aspect preference: "" follows the source type, "vertical" = 9:16, "landscape" = 16:9.
+    #[serde(default)]
+    pub drama_aspect_mode: String,
+    /// Last mini-window bounds (0 = never recorded) so 9:16 小窗 reopens where it was closed.
+    #[serde(default)]
+    pub mini_window_width: i32,
+    #[serde(default)]
+    pub mini_window_height: i32,
+    #[serde(default)]
+    pub mini_window_x: i32,
+    #[serde(default)]
+    pub mini_window_y: i32,
+    /// Opt-in for self-hosted reverse proxies: plugin/subscription URLs may use http, custom
+    /// ports, credentials, IP literals and LAN/loopback hosts.
+    #[serde(default)]
+    pub allow_insecure_plugin_urls: bool,
     #[serde(default)]
     pub webdav: Option<WebDavConfig>,
 }
@@ -1094,10 +1122,16 @@ fn default_dm_area() -> f64 {
 fn default_dm_font_size() -> f64 {
     20.0
 }
+fn default_dm_speed() -> f64 {
+    1.0
+}
 fn default_playback_speed() -> f64 {
     1.0
 }
 fn default_video_volume() -> f64 {
+    1.0
+}
+fn default_music_volume() -> f64 {
     1.0
 }
 fn default_prebuffer_episodes() -> u32 {
@@ -1115,6 +1149,9 @@ fn default_music_play_mode() -> String {
 fn default_audio_resume() -> String {
     "smart".to_string()
 }
+fn default_proxy_mode() -> String {
+    "system".to_string()
+}
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -1122,6 +1159,7 @@ impl Default for AppSettings {
             dark_mode: true,
             enable_tvbox: false,
             enable_maccms: false,
+            enable_telegram: true,
             show_adult: false,
             cas_sharpen: default_cas(),
             hdr_tone_mapping: true,
@@ -1130,8 +1168,10 @@ impl Default for AppSettings {
             danmaku_opacity: default_dm_opacity(),
             danmaku_top_ratio: default_dm_area(),
             danmaku_font_size: default_dm_font_size(),
+            danmaku_speed: default_dm_speed(),
             default_playback_speed: default_playback_speed(),
             video_volume: default_video_volume(),
+            music_volume: default_music_volume(),
             auto_next_episode: true,
             prebuffer_episodes: default_prebuffer_episodes(),
             font_preset: default_font_preset(),
@@ -1149,6 +1189,14 @@ impl Default for AppSettings {
             update_mirror_prefix: String::new(),
             ignored_update_tag: String::new(),
             last_update_check_ms: 0,
+            proxy_mode: default_proxy_mode(),
+            proxy_url: String::new(),
+            drama_aspect_mode: String::new(),
+            mini_window_width: 0,
+            mini_window_height: 0,
+            mini_window_x: 0,
+            mini_window_y: 0,
+            allow_insecure_plugin_urls: false,
             webdav: None,
         }
     }

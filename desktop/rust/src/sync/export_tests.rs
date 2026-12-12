@@ -117,7 +117,8 @@ fn exported_collections_keep_remote_entries_and_unknown_fields() {
     let remote = phone_archive(json!({
         "pluginBundles": [foreign, { "id": "p1", "bundleText": bundle_text("p1", "1"), "futureField": 7 }],
         "cmsSites": [{ "key": "c1", "name": "C1", "api": "https://c1/api", "categories": [1, 2] }],
-        "tgChannels": [{ "username": "chan" }],
+        "tgChannels": [{ "username": "AV16899", "title": "精选剧场", "subscribers": "88K" }],
+        "legadoReplaceRulesJson": "[{\"name\":\"r1\"}]",
         "homePrefs": { "homeFolders": [{ "id": "empty", "name": "空", "sourceKeys": [] }] },
         "music": { "lxSources": [{ "id": "lx1", "name": "LX", "script": "s", "enabled": true, "addedAtMs": 1,
             "sources": { "kw": {} }, "homepage": "https://lx", "description": "d" }] }
@@ -140,7 +141,19 @@ fn exported_collections_keep_remote_entries_and_unknown_fields() {
     assert_eq!(p["pluginBundles"][0]["futureField"], json!(7));
     assert_eq!(ids("cmsSites", "key"), vec!["mine", "c1"]);
     assert_eq!(p["cmsSites"][1]["categories"], json!([1, 2]), "未知字段原样保留");
-    assert_eq!(p["tgChannels"], json!([{ "username": "chan" }]));
+    assert_eq!(t.store.state.tg_channels.len(), 1);
+    assert_eq!(t.store.state.tg_channels[0].username, "AV16899");
+    assert_eq!(t.store.state.tg_channels[0].title, "精选剧场");
+    assert_eq!(
+        p["tgChannels"][0]["subscribers"],
+        json!("88K"),
+        "TG 频道未知远端字段原样保留"
+    );
+    assert_eq!(
+        p["legadoReplaceRulesJson"],
+        json!("[{\"name\":\"r1\"}]"),
+        "桌面未建模的顶层便携段原样透传"
+    );
     assert_eq!(p["homePrefs"]["homeFolders"][0]["id"], json!("empty"));
     let lx = &p["music"]["lxSources"][0];
     assert_eq!(
@@ -160,6 +173,76 @@ fn exported_collections_keep_remote_entries_and_unknown_fields() {
             .len(),
         2
     );
+}
+
+#[test]
+fn tg_channels_three_way_sync_case_insensitive_id_and_tombstones() {
+    use crate::telegram::models::TgChannel;
+
+    let mut t = temp_store("tg_sync");
+    let mut local_ch = TgChannel::new("AV16899");
+    local_ch.title = "短剧精选".into();
+    local_ch.is_adult = false;
+    local_ch.ad_block = true;
+    t.store.state.tg_channels = vec![local_ch, TgChannel::new("DramaDaily")];
+
+    let remote = phone_archive(json!({
+        "tgChannels": [
+            { "username": "av16899", "title": "短剧精选", "isAdult": true, "adBlock": true },
+            { "username": "PhoneOnly", "title": "手机频道", "isAdult": false, "adBlock": false }
+        ]
+    }));
+    let first = sync_round(&mut t.store, Some(&remote), None);
+    assert_eq!(
+        t.store.state.tg_channels.len(),
+        3,
+        "大小写不同的同一频道 username 不能翻倍"
+    );
+    let av = t
+        .store
+        .state
+        .tg_channels
+        .iter()
+        .find(|c| c.username.eq_ignore_ascii_case("av16899"))
+        .unwrap();
+    assert!(av.is_adult, "无基线首次合并取远端 isAdult");
+
+    // 桌面删除 DramaDaily 并修改 av16899 的 adBlock -> false
+    t.store
+        .state
+        .tg_channels
+        .retain(|c| !c.username.eq_ignore_ascii_case("dramadaily"));
+    t.store
+        .state
+        .tg_channels
+        .iter_mut()
+        .find(|c| c.username.eq_ignore_ascii_case("av16899"))
+        .unwrap()
+        .ad_block = false;
+
+    let second = sync_round(&mut t.store, Some(&first.upload), Some(&first.base));
+    assert!(t
+        .store
+        .state
+        .tg_channels
+        .iter()
+        .all(|c| !c.username.eq_ignore_ascii_case("dramadaily")));
+    assert!(
+        second.upload["portable"]["configTombstones"]["tgChannels"]["dramadaily"].is_i64(),
+        "删除频道需写入小写 username 墓碑"
+    );
+    let av_uploaded = second.upload["portable"]["tgChannels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| {
+            v["username"]
+                .as_str()
+                .unwrap_or("")
+                .eq_ignore_ascii_case("av16899")
+        })
+        .unwrap();
+    assert_eq!(av_uploaded["adBlock"], json!(false));
 }
 
 #[test]

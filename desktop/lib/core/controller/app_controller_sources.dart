@@ -73,12 +73,8 @@ extension AppControllerSourcesExt on AppController {
   Future<void> pinHomeSourceToTop(String id) async {
     final ids = allVideoSources.map((s) => s.$1).where((k) => k != id).toList();
     ids.insert(0, id);
-    final nextHidden = settings.hiddenHomeSources
-        .where((k) => k != id)
-        .toList();
-    await updateSettings(
-      settings.copyWith(homeSourceOrder: ids, hiddenHomeSources: nextHidden),
-    );
+    final nextHidden = settings.hiddenHomeSources.where((k) => k != id).toList();
+    await updateSettings(settings.copyWith(homeSourceOrder: ids, hiddenHomeSources: nextHidden));
   }
 
   Future<void> setHomeSourceHidden(String id, bool hidden) async {
@@ -97,10 +93,7 @@ extension AppControllerSourcesExt on AppController {
     }
   }
 
-  Future<void> setHomeSourcesHiddenBatch(
-    Iterable<String> ids,
-    bool hidden,
-  ) async {
+  Future<void> setHomeSourcesHiddenBatch(Iterable<String> ids, bool hidden) async {
     final target = ids.toSet();
     if (target.isEmpty) return;
     final next = List<String>.from(settings.hiddenHomeSources);
@@ -156,30 +149,16 @@ extension AppControllerSourcesExt on AppController {
     return null;
   }
 
-  HomeFolderConfig? get activeHomeFolder =>
-      activeSourceId == null ? null : folderForSource(activeSourceId!);
+  HomeFolderConfig? get activeHomeFolder => activeSourceId == null ? null : folderForSource(activeSourceId!);
 
   /// Mixed top-bar items: each item is either `('source', sourceId, displayLabel, 0, icon)` or `('folder', folder.id, folder.name, memberCount, folder.icon)`.
-  List<
-    ({
-      String kind,
-      String id,
-      String label,
-      int count,
-      String icon,
-      List<(String, String, String)> members,
-    })
-  >
+  List<({String kind, String id, String label, int count, String icon, List<(String, String, String)> members})>
   get homeTopBarItems {
     final all = allVideoSources;
     final byId = {for (final s in all) s.$1: s};
     final hidden = settings.hiddenHomeSources.toSet();
 
-    final validFolders =
-        <
-          String,
-          ({HomeFolderConfig cfg, List<(String, String, String)> members})
-        >{};
+    final validFolders = <String, ({HomeFolderConfig cfg, List<(String, String, String)> members})>{};
     final claimedIds = <String>{};
     for (final f in settings.homeFolders) {
       final members = <(String, String, String)>[];
@@ -213,22 +192,11 @@ extension AppControllerSourcesExt on AppController {
       for (int i = 0; i < order.length; i++) {
         rank.putIfAbsent(order[i], () => i);
       }
-      rawTokens.sort(
-        (a, b) => (rank[a] ?? 100000).compareTo(rank[b] ?? 100000),
-      );
+      rawTokens.sort((a, b) => (rank[a] ?? 100000).compareTo(rank[b] ?? 100000));
     }
 
     final out =
-        <
-          ({
-            String kind,
-            String id,
-            String label,
-            int count,
-            String icon,
-            List<(String, String, String)> members,
-          })
-        >[];
+        <({String kind, String id, String label, int count, String icon, List<(String, String, String)> members})>[];
     for (final tok in rawTokens) {
       if (tok.startsWith('folder:')) {
         final fid = tok.substring('folder:'.length);
@@ -261,15 +229,11 @@ extension AppControllerSourcesExt on AppController {
   }
 
   Future<void> selectHomeFolder(String folderId) async {
-    final item = homeTopBarItems
-        .where((x) => x.kind == 'folder' && x.id == folderId)
-        .firstOrNull;
+    final item = homeTopBarItems.where((x) => x.kind == 'folder' && x.id == folderId).firstOrNull;
     if (item == null || item.members.isEmpty) return;
     final cfg = settings.homeFolders.where((f) => f.id == folderId).firstOrNull;
     final preferredId = cfg?.lastActiveKey;
-    final target =
-        item.members.where((m) => m.$1 == preferredId).firstOrNull ??
-        item.members.first;
+    final target = item.members.where((m) => m.$1 == preferredId).firstOrNull ?? item.members.first;
     await selectHomeSource(target.$1);
   }
 
@@ -292,21 +256,11 @@ extension AppControllerSourcesExt on AppController {
   }) async {
     final cleanName = name.trim().isEmpty
         ? '新建文件夹'
-        : (name.trim().length > 20
-              ? name.trim().substring(0, 20)
-              : name.trim());
-    final keys = sourceIds
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toSet()
-        .toList();
+        : (name.trim().length > 20 ? name.trim().substring(0, 20) : name.trim());
+    final keys = sourceIds.map((e) => e.trim()).where((e) => e.isNotEmpty).toSet().toList();
     final fid = 'f_${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
     final cleaned = settings.homeFolders
-        .map(
-          (f) => f.copyWith(
-            sourceKeys: f.sourceKeys.where((k) => !keys.contains(k)).toList(),
-          ),
-        )
+        .map((f) => f.copyWith(sourceKeys: f.sourceKeys.where((k) => !keys.contains(k)).toList()))
         .where((f) => f.sourceKeys.isNotEmpty)
         .toList();
     final folder = HomeFolderConfig(
@@ -317,29 +271,16 @@ extension AppControllerSourcesExt on AppController {
       lastActiveKey: keys.firstOrNull,
       locked: locked,
     );
-    final nextOrder = [
-      'folder:$fid',
-      ...settings.homeSourceOrder.where((t) => t != 'folder:$fid'),
-    ];
-    final nextHidden = settings.hiddenHomeSources
-        .where((k) => !keys.contains(k))
-        .toList();
+    final nextOrder = ['folder:$fid', ...settings.homeSourceOrder.where((t) => t != 'folder:$fid')];
+    final nextHidden = settings.hiddenHomeSources.where((k) => !keys.contains(k)).toList();
     await updateSettings(
-      settings.copyWith(
-        homeFolders: [...cleaned, folder],
-        homeSourceOrder: nextOrder,
-        hiddenHomeSources: nextHidden,
-      ),
+      settings.copyWith(homeFolders: [...cleaned, folder], homeSourceOrder: nextOrder, hiddenHomeSources: nextHidden),
     );
     return folder;
   }
 
   Future<void> updateHomeFolder(HomeFolderConfig updated) async {
-    final keys = updated.sourceKeys
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toSet()
-        .toList();
+    final keys = updated.sourceKeys.map((e) => e.trim()).where((e) => e.isNotEmpty).toSet().toList();
     if (keys.isEmpty) {
       await dissolveHomeFolder(updated.id);
       return;
@@ -351,34 +292,20 @@ extension AppControllerSourcesExt on AppController {
           updated.copyWith(
             name: updated.name.trim().isEmpty ? '文件夹' : updated.name.trim(),
             sourceKeys: keys,
-            lastActiveKey: keys.contains(updated.lastActiveKey)
-                ? updated.lastActiveKey
-                : keys.first,
+            lastActiveKey: keys.contains(updated.lastActiveKey) ? updated.lastActiveKey : keys.first,
           ),
         );
       } else {
         final rem = f.sourceKeys.where((k) => !keys.contains(k)).toList();
         if (rem.isNotEmpty) {
           nextFolders.add(
-            f.copyWith(
-              sourceKeys: rem,
-              lastActiveKey: rem.contains(f.lastActiveKey)
-                  ? f.lastActiveKey
-                  : rem.first,
-            ),
+            f.copyWith(sourceKeys: rem, lastActiveKey: rem.contains(f.lastActiveKey) ? f.lastActiveKey : rem.first),
           );
         }
       }
     }
-    final nextHidden = settings.hiddenHomeSources
-        .where((k) => !keys.contains(k))
-        .toList();
-    await updateSettings(
-      settings.copyWith(
-        homeFolders: nextFolders,
-        hiddenHomeSources: nextHidden,
-      ),
-    );
+    final nextHidden = settings.hiddenHomeSources.where((k) => !keys.contains(k)).toList();
+    await updateSettings(settings.copyWith(homeFolders: nextFolders, hiddenHomeSources: nextHidden));
   }
 
   Future<void> moveSourceToHomeFolder(String sourceId, String folderId) async {
@@ -391,25 +318,13 @@ extension AppControllerSourcesExt on AppController {
         final rem = f.sourceKeys.where((k) => k != sourceId).toList();
         if (rem.isNotEmpty) {
           nextFolders.add(
-            f.copyWith(
-              sourceKeys: rem,
-              lastActiveKey: rem.contains(f.lastActiveKey)
-                  ? f.lastActiveKey
-                  : rem.first,
-            ),
+            f.copyWith(sourceKeys: rem, lastActiveKey: rem.contains(f.lastActiveKey) ? f.lastActiveKey : rem.first),
           );
         }
       }
     }
-    final nextHidden = settings.hiddenHomeSources
-        .where((k) => k != sourceId)
-        .toList();
-    await updateSettings(
-      settings.copyWith(
-        homeFolders: nextFolders,
-        hiddenHomeSources: nextHidden,
-      ),
-    );
+    final nextHidden = settings.hiddenHomeSources.where((k) => k != sourceId).toList();
+    await updateSettings(settings.copyWith(homeFolders: nextFolders, hiddenHomeSources: nextHidden));
   }
 
   Future<void> removeSourceFromHomeFolder(String sourceId) async {
@@ -418,12 +333,7 @@ extension AppControllerSourcesExt on AppController {
       final rem = f.sourceKeys.where((k) => k != sourceId).toList();
       if (rem.isNotEmpty) {
         nextFolders.add(
-          f.copyWith(
-            sourceKeys: rem,
-            lastActiveKey: rem.contains(f.lastActiveKey)
-                ? f.lastActiveKey
-                : rem.first,
-          ),
+          f.copyWith(sourceKeys: rem, lastActiveKey: rem.contains(f.lastActiveKey) ? f.lastActiveKey : rem.first),
         );
       }
     }
@@ -431,30 +341,19 @@ extension AppControllerSourcesExt on AppController {
     final nextOrder = settings.homeSourceOrder
         .where((t) => !t.startsWith('folder:') || aliveFolderTokens.contains(t))
         .toList();
-    await updateSettings(
-      settings.copyWith(homeFolders: nextFolders, homeSourceOrder: nextOrder),
-    );
+    await updateSettings(settings.copyWith(homeFolders: nextFolders, homeSourceOrder: nextOrder));
   }
 
-  Future<void> dissolveHomeFolder(
-    String folderId, {
-    bool foldMembers = false,
-  }) async {
-    final target = settings.homeFolders
-        .where((f) => f.id == folderId)
-        .firstOrNull;
+  Future<void> dissolveHomeFolder(String folderId, {bool foldMembers = false}) async {
+    final target = settings.homeFolders.where((f) => f.id == folderId).firstOrNull;
     if (target == null) return;
-    final nextFolders = settings.homeFolders
-        .where((f) => f.id != folderId)
-        .toList();
+    final nextFolders = settings.homeFolders.where((f) => f.id != folderId).toList();
     final tok = 'folder:$folderId';
     final nextOrder = List<String>.from(settings.homeSourceOrder);
     final pos = nextOrder.indexOf(tok);
     if (pos >= 0) {
       nextOrder.removeAt(pos);
-      final ins = target.sourceKeys
-          .where((k) => !nextOrder.contains(k))
-          .toList();
+      final ins = target.sourceKeys.where((k) => !nextOrder.contains(k)).toList();
       nextOrder.insertAll(pos.clamp(0, nextOrder.length), ins);
     }
     final nextHidden = List<String>.from(settings.hiddenHomeSources);
@@ -464,84 +363,44 @@ extension AppControllerSourcesExt on AppController {
       }
     }
     await updateSettings(
-      settings.copyWith(
-        homeFolders: nextFolders,
-        homeSourceOrder: nextOrder,
-        hiddenHomeSources: nextHidden,
-      ),
+      settings.copyWith(homeFolders: nextFolders, homeSourceOrder: nextOrder, hiddenHomeSources: nextHidden),
     );
   }
 
   Future<void> pinTopBarToken(String token) async {
-    final curTokens = homeTopBarItems
-        .map((x) => x.kind == 'folder' ? 'folder:${x.id}' : x.id)
-        .toList();
+    final curTokens = homeTopBarItems.map((x) => x.kind == 'folder' ? 'folder:${x.id}' : x.id).toList();
     final nextOrder = [
       token,
       ...curTokens.where((t) => t != token),
-      ...settings.homeSourceOrder.where(
-        (t) => !curTokens.contains(t) && t != token,
-      ),
+      ...settings.homeSourceOrder.where((t) => !curTokens.contains(t) && t != token),
     ];
     final nextHidden = token.startsWith('folder:')
         ? settings.hiddenHomeSources
         : settings.hiddenHomeSources.where((k) => k != token).toList();
-    await updateSettings(
-      settings.copyWith(
-        homeSourceOrder: nextOrder,
-        hiddenHomeSources: nextHidden,
-      ),
-    );
+    await updateSettings(settings.copyWith(homeSourceOrder: nextOrder, hiddenHomeSources: nextHidden));
   }
 
   Future<void> autoGroupHomeFolders() async {
     final all = allVideoSources;
     final cmsKeys = maccmsSites.map((e) => e.key).toSet();
-    final shorts = all
-        .where((s) => !cmsKeys.contains(s.$1) && s.$3 == 'shortdrama')
-        .map((s) => s.$1)
-        .toList();
-    final vods = all
-        .where((s) => !cmsKeys.contains(s.$1) && s.$3 == 'video')
-        .map((s) => s.$1)
-        .toList();
-    final cms = all
-        .where((s) => cmsKeys.contains(s.$1))
-        .map((s) => s.$1)
-        .toList();
+    final shorts = all.where((s) => !cmsKeys.contains(s.$1) && s.$3 == 'shortdrama').map((s) => s.$1).toList();
+    final vods = all.where((s) => !cmsKeys.contains(s.$1) && s.$3 == 'video').map((s) => s.$1).toList();
+    final cms = all.where((s) => cmsKeys.contains(s.$1)).map((s) => s.$1).toList();
 
     final folders = <HomeFolderConfig>[];
     if (shorts.length >= 2) {
       folders.add(
-        HomeFolderConfig(
-          id: 'f_auto_short',
-          name: '短剧',
-          icon: 'bolt',
-          sourceKeys: shorts,
-          lastActiveKey: shorts.first,
-        ),
+        HomeFolderConfig(id: 'f_auto_short', name: '短剧', icon: 'bolt', sourceKeys: shorts, lastActiveKey: shorts.first),
       );
     }
     if (vods.length >= 2) {
       folders.add(
-        HomeFolderConfig(
-          id: 'f_auto_vod',
-          name: '影视',
-          icon: 'film',
-          sourceKeys: vods,
-          lastActiveKey: vods.first,
-        ),
+        HomeFolderConfig(id: 'f_auto_vod', name: '影视', icon: 'film', sourceKeys: vods, lastActiveKey: vods.first),
       );
     }
     if (cms.length >= 2) {
       folders.add(
-        HomeFolderConfig(
-          id: 'f_auto_cms',
-          name: '采集站',
-          icon: 'server',
-          sourceKeys: cms,
-          lastActiveKey: cms.first,
-        ),
+        HomeFolderConfig(id: 'f_auto_cms', name: '采集站', icon: 'server', sourceKeys: cms, lastActiveKey: cms.first),
       );
     }
     if (folders.isEmpty) {
@@ -549,13 +408,7 @@ extension AppControllerSourcesExt on AppController {
       return;
     }
     final order = folders.map((f) => 'folder:${f.id}').toList();
-    await updateSettings(
-      settings.copyWith(
-        homeFolders: folders,
-        homeSourceOrder: order,
-        hiddenHomeSources: const [],
-      ),
-    );
+    await updateSettings(settings.copyWith(homeFolders: folders, homeSourceOrder: order, hiddenHomeSources: const []));
     showToast('已按类型一键生成 ${folders.length} 个顶栏文件夹');
   }
 
@@ -570,9 +423,7 @@ extension AppControllerSourcesExt on AppController {
   }
 
   Future<void> disableFolderSourcesBatch(String folderId) async {
-    final folder = settings.homeFolders
-        .where((f) => f.id == folderId)
-        .firstOrNull;
+    final folder = settings.homeFolders.where((f) => f.id == folderId).firstOrNull;
     if (folder == null || folder.sourceKeys.isEmpty) return;
     final cmsSet = maccmsSites.map((s) => s.key).toSet();
     final pIds = <String>[];
@@ -589,8 +440,7 @@ extension AppControllerSourcesExt on AppController {
     showToast('已停用「${folder.name}」组内 ${folder.sourceKeys.length} 个片源');
   }
 
-  bool isPinnedSearchSource(String id) =>
-      settings.pinnedSearchSources.contains(id);
+  bool isPinnedSearchSource(String id) => settings.pinnedSearchSources.contains(id);
 
   Future<void> togglePinnedSearchSource(String id) async {
     final cur = List<String>.from(settings.pinnedSearchSources);
@@ -616,9 +466,7 @@ extension AppControllerSourcesExt on AppController {
             final sw = Stopwatch()..start();
             try {
               final res =
-                  await core!
-                          .invoke('plugin.home', {'pluginId': s.$1})
-                          .timeout(const Duration(seconds: 8))
+                  await core!.invoke('plugin.home', {'pluginId': s.$1}).timeout(const Duration(seconds: 8))
                       as Map<String, dynamic>;
               sw.stop();
               final items = (res['items'] as List?) ?? const [];
@@ -641,15 +489,11 @@ extension AppControllerSourcesExt on AppController {
     }
   }
 
-  int get deadTestedSourceCount => sourceLatencyMs.entries
-      .where((e) => e.value < 0 && allVideoSources.any((s) => s.$1 == e.key))
-      .length;
+  int get deadTestedSourceCount =>
+      sourceLatencyMs.entries.where((e) => e.value < 0 && allVideoSources.any((s) => s.$1 == e.key)).length;
 
   Future<void> disableDeadTestedSources() async {
-    final deadIds = sourceLatencyMs.entries
-        .where((e) => e.value < 0)
-        .map((e) => e.key)
-        .toSet();
+    final deadIds = sourceLatencyMs.entries.where((e) => e.value < 0).map((e) => e.key).toSet();
     if (deadIds.isEmpty) return;
     final cmsSet = maccmsSites.map((s) => s.key).toSet();
     final pIds = <String>[];
@@ -722,9 +566,26 @@ extension AppControllerSourcesExt on AppController {
   }
 
   Future<void> quitApp() async {
+    if (_quitting) return;
+    _quitting = true;
+    try {
+      await persistMiniWindowBounds();
+    } catch (_) {}
     try {
       await videoPlayer.stop();
       await musicPlayer.stop();
+    } catch (_) {}
+    // Always remove the system tray icon before exiting so Windows (Shell_NotifyIcon NIM_DELETE)
+    // and macOS (NSStatusBar) never leave a ghost icon until hovered (#112 / #118).
+    try {
+      await trayManager.destroy();
+    } catch (_) {}
+    if (Platform.isWindows || Platform.isMacOS) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    try {
+      await windowManager.setPreventClose(false);
+      await windowManager.destroy();
     } catch (_) {}
     exit(0);
   }
@@ -756,23 +617,19 @@ extension AppControllerSourcesExt on AppController {
     }
   }
 
-  List<InstalledPlugin> get videoOnlyPlugins => visiblePlugins
-      .where((p) => p.enabled && (p.type == 'video' || p.type == 'shortdrama'))
-      .toList();
+  List<InstalledPlugin> get videoOnlyPlugins =>
+      visiblePlugins.where((p) => p.enabled && (p.type == 'video' || p.type == 'shortdrama')).toList();
 
-  List<InstalledPlugin> get filterCapablePlugins =>
-      videoOnlyPlugins.where((p) => p.hasCap('filterPanel')).toList();
+  List<InstalledPlugin> get filterCapablePlugins => videoOnlyPlugins.where((p) => p.hasCap('filterPanel')).toList();
 
   List<InstalledPlugin> get peopleRankPlugins =>
       visiblePlugins.where((p) => p.enabled && p.hasCap('peopleRank')).toList();
 
   /// Main Profile account list excludes `music` plugins (which manage login inside Music Hub).
-  List<InstalledPlugin> get loginCapablePlugins => visiblePlugins
-      .where((p) => p.enabled && p.allowsLogin && p.type != 'music')
-      .toList();
+  List<InstalledPlugin> get loginCapablePlugins =>
+      visiblePlugins.where((p) => p.enabled && p.allowsLogin && p.type != 'music').toList();
 
-  List<InstalledPlugin> get comicPlugins =>
-      visiblePlugins.where((p) => p.enabled && p.type == 'comic').toList();
+  List<InstalledPlugin> get comicPlugins => visiblePlugins.where((p) => p.enabled && p.type == 'comic').toList();
 
   /// Unified music sources: ALL `type: "music"` idj1 plugins + MusicFree + LX + NAS!
   List<UnifiedMusicSource> get unifiedMusicSources {
@@ -827,9 +684,7 @@ extension AppControllerSourcesExt on AppController {
   List<CategoryDef> get visibleHomeSubCategories {
     final groups = homeGroups;
     if (groups.isEmpty) return homeCategories;
-    final g = (activeHomeGroup != null && groups.contains(activeHomeGroup))
-        ? activeHomeGroup!
-        : groups.first;
+    final g = (activeHomeGroup != null && groups.contains(activeHomeGroup)) ? activeHomeGroup! : groups.first;
     return homeCategories.where((c) => c.resolvedGroup == g).toList();
   }
 
@@ -861,13 +716,11 @@ extension AppControllerSourcesExt on AppController {
 
   // ==================== Shell & UI State ====================
 
-  bool get hasActiveVideo =>
-      activeDetail != null || activeLiveChannelTitle != null;
+  bool get hasActiveVideo => activeDetail != null || activeLiveChannelTitle != null;
   bool get isPlayingLive => activeLiveChannelTitle != null;
-  double get effectiveVideoRate =>
-      AppController.effectiveRateFor(playbackSpeed, isLive: isPlayingLive);
-  double get effectiveVideoVolume =>
-      videoMuted ? 0.0 : videoVolume.clamp(0.0, 1.0).toDouble();
+  double get effectiveVideoRate => AppController.effectiveRateFor(playbackSpeed, isLive: isPlayingLive);
+  double get effectiveVideoVolume => videoMuted ? 0.0 : videoVolume.clamp(0.0, 1.0).toDouble();
+  double get effectiveMusicVolume => musicMuted ? 0.0 : musicVolume.clamp(0.0, 1.0).toDouble();
 
   void showToast(String msg) {
     toastMessage = msg;
@@ -892,6 +745,9 @@ extension AppControllerSourcesExt on AppController {
   }
 
   void closeOverlays() {
+    if (closeTopTelegramOverlay()) {
+      return;
+    }
     if (musicNowPlayingOpen) {
       musicNowPlayingOpen = false;
       notifyListeners();
@@ -935,14 +791,9 @@ extension AppControllerSourcesExt on AppController {
     if (leavingPlayer && !floatingVideoActive) {
       if (!_openingVideo &&
           activeDetail != null &&
-          activeDetail!.pluginId != 'local' &&
+          !AppController.isDirectPluginId(activeDetail!.pluginId) &&
           activeLiveChannelTitle == null) {
-        unawaited(
-          _saveCurrentProgress(
-            videoPlayer.state.position,
-            forceCloudReport: true,
-          ),
-        );
+        unawaited(_saveCurrentProgress(videoPlayer.state.position, forceCloudReport: true));
       }
       videoPlayer.pause();
       _maybeResumeMusicAfterVideo();
@@ -951,6 +802,8 @@ extension AppControllerSourcesExt on AppController {
       ensureDiscoverLoaded();
     } else if (tab == NavTab.music) {
       ensureMusicHubLoaded();
+    } else if (tab == NavTab.telegram) {
+      ensureTelegramLoaded();
     } else if (tab == NavTab.plugins) {
       refreshLogs();
     }
@@ -961,12 +814,9 @@ extension AppControllerSourcesExt on AppController {
     if (!floatingVideoActive &&
         !_openingVideo &&
         activeDetail != null &&
-        activeDetail!.pluginId != 'local' &&
+        !AppController.isDirectPluginId(activeDetail!.pluginId) &&
         activeLiveChannelTitle == null) {
-      await _saveCurrentProgress(
-        videoPlayer.state.position,
-        forceCloudReport: true,
-      );
+      await _saveCurrentProgress(videoPlayer.state.position, forceCloudReport: true);
     }
     if (windowFullScreen) {
       await togglePlayerFullScreen(false);
@@ -996,10 +846,9 @@ extension AppControllerSourcesExt on AppController {
     final adultChanged = next.showAdult != settings.showAdult;
     final hwChanged = next.hardwareDecode != settings.hardwareDecode;
     final eqChanged = next.musicEqPreset != settings.musicEqPreset;
-    final speedChanged =
-        (next.defaultPlaybackSpeed - settings.defaultPlaybackSpeed).abs() >
-        0.01;
+    final speedChanged = (next.defaultPlaybackSpeed - settings.defaultPlaybackSpeed).abs() > 0.01;
     final volChanged = (next.videoVolume - settings.videoVolume).abs() > 0.005;
+    final musicVolChanged = (next.musicVolume - settings.musicVolume).abs() > 0.005;
     final patch = next.changedFieldsSince(settings);
     settings = next;
     if (speedChanged) {
@@ -1011,13 +860,19 @@ extension AppControllerSourcesExt on AppController {
     if (volChanged) {
       videoVolume = next.videoVolume.clamp(0.0, 1.0).toDouble();
       videoMuted = videoVolume <= 0.001;
-      unawaited(
-        videoPlayer.setVolume(effectiveVideoVolume * 100.0).catchError((_) {}),
-      );
+      unawaited(videoPlayer.setVolume(effectiveVideoVolume * 100.0).catchError((_) {}));
+    }
+    if (musicVolChanged) {
+      musicVolume = next.musicVolume.clamp(0.0, 1.0).toDouble();
+      musicMuted = musicVolume <= 0.001;
+      unawaited(musicPlayer.setVolume(effectiveMusicVolume * 100.0).catchError((_) {}));
     }
     notifyListeners();
     if (hwChanged) {
       unawaited(_configureMpvProperties(useHardware: next.hardwareDecode));
+    }
+    if (!next.enableTelegram && activeTab == NavTab.telegram) {
+      setTab(NavTab.home);
     }
     if (eqChanged) {
       unawaited(_applyMusicEqPreset(next.musicEqPreset));
@@ -1026,14 +881,13 @@ extension AppControllerSourcesExt on AppController {
     try {
       await core!.invoke('settings.update', patch);
       if (adultChanged) {
-        if (!next.showAdult &&
-            activeSourceId != null &&
-            !videoSources.any((s) => s.$1 == activeSourceId)) {
+        if (tgFeedLoaded) {
+          unawaited(loadTelegramFeed(reset: true));
+        }
+        if (!next.showAdult && activeSourceId != null && !videoSources.any((s) => s.$1 == activeSourceId)) {
           final first = videoSources.firstOrNull;
           if (first != null) await selectHomeSource(first.$1);
-        } else if (next.showAdult &&
-            activeSourceId == null &&
-            videoSources.isNotEmpty) {
+        } else if (next.showAdult && activeSourceId == null && videoSources.isNotEmpty) {
           await selectHomeSource(videoSources.first.$1);
         }
       }
@@ -1046,30 +900,19 @@ extension AppControllerSourcesExt on AppController {
     if (core == null) return;
     final data = await core!.invoke('library.snapshot') as Map<String, dynamic>;
     plugins = ((data['plugins'] as List?) ?? const [])
-        .map(
-          (e) => InstalledPlugin.fromJson(Map<String, dynamic>.from(e as Map)),
-        )
+        .map((e) => InstalledPlugin.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
     subscriptions = ((data['subscriptions'] as List?) ?? const [])
-        .map(
-          (e) =>
-              PluginSubscription.fromJson(Map<String, dynamic>.from(e as Map)),
-        )
+        .map((e) => PluginSubscription.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
     musicPlugins = ((data['musicPlugins'] as List?) ?? const [])
-        .map(
-          (e) =>
-              MusicPluginConfig.fromJson(Map<String, dynamic>.from(e as Map)),
-        )
+        .map((e) => MusicPluginConfig.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
     maccmsSites = ((data['maccmsSites'] as List?) ?? const [])
         .map((e) => MacCmsSite.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
     liveSources = ((data['liveSources'] as List?) ?? const [])
-        .map(
-          (e) =>
-              LivePlaylistSource.fromJson(Map<String, dynamic>.from(e as Map)),
-        )
+        .map((e) => LivePlaylistSource.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
     history = ((data['history'] as List?) ?? const [])
         .map((e) => WatchProgress.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -1083,21 +926,50 @@ extension AppControllerSourcesExt on AppController {
     final rawProfs = data['accountProfiles'];
     if (rawProfs is Map) {
       accountProfiles = rawProfs.map(
-        (k, v) => MapEntry(
-          k.toString(),
-          PluginAccountProfile.fromJson(Map<String, dynamic>.from(v as Map)),
-        ),
+        (k, v) => MapEntry(k.toString(), PluginAccountProfile.fromJson(Map<String, dynamic>.from(v as Map))),
       );
     } else {
       accountProfiles = {};
     }
     if (data['settings'] is Map) {
-      settings = AppSettings.fromJson(
-        Map<String, dynamic>.from(data['settings'] as Map),
-      );
+      settings = AppSettings.fromJson(Map<String, dynamic>.from(data['settings'] as Map));
     }
-    if (novelPluginId == null ||
-        !novelPlugins.any((p) => p.id == novelPluginId)) {
+    if (data['tgChannels'] is List) {
+      tgChannels = (data['tgChannels'] as List)
+          .whereType<Map>()
+          .map((e) => TgChannel.fromJson(Map<String, dynamic>.from(e)))
+          .where((c) => c.username.isNotEmpty)
+          .toList();
+    }
+    if (data['tgRules'] is List) {
+      tgRules = (data['tgRules'] as List)
+          .whereType<Map>()
+          .map((e) => TgRule.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    }
+    if (data['tgFilterMode'] is String) {
+      tgFilterMode = (data['tgFilterMode'] as String).trim();
+    }
+    if (data['tgHeuristics'] is bool) {
+      tgHeuristics = data['tgHeuristics'] == true;
+    }
+    if (data['tgBaseUrl'] is String && (data['tgBaseUrl'] as String).trim().isNotEmpty) {
+      tgBaseUrl = (data['tgBaseUrl'] as String).trim();
+    }
+    if (data['tgAuth'] is Map) {
+      tgAuth = TdAuthStatus.fromJson(Map<String, dynamic>.from(data['tgAuth'] as Map));
+    }
+    if (data['proxyStatus'] is Map) {
+      final ps = Map<String, dynamic>.from(data['proxyStatus'] as Map);
+      final sys = ps['systemProxy']?.toString().trim();
+      detectedSystemProxy = (sys != null && sys.isNotEmpty) ? sys : null;
+    }
+    IdjDesktopHttpOverrides.configure(
+      mode: settings.proxyMode,
+      manualUrl: settings.proxyUrl,
+      detectedSystemUrl: detectedSystemProxy,
+    );
+    if (novelPluginId == null || !novelPlugins.any((p) => p.id == novelPluginId)) {
       novelPluginId = novelPlugins.isEmpty ? null : novelPlugins.first.id;
     }
     notifyListeners();
@@ -1108,27 +980,25 @@ extension AppControllerSourcesExt on AppController {
 
   Future<void> checkForUpdate({required bool manual}) async {
     if (core == null || checkingUpdate) return;
+    if (!Platform.isWindows) return;
     if (!manual && !settings.autoCheckUpdate) return;
     checkingUpdate = true;
     notifyListeners();
     try {
-      final res = await core!.invoke('app.check_update', {'manual': manual})
-          as Map<String, dynamic>;
+      final res = await core!.invoke('app.check_update', {'manual': manual}) as Map<String, dynamic>;
       if (_disposed) return;
       final hasUpdate = res['hasUpdate'] == true;
       final relMap = res['release'];
       if (hasUpdate && relMap is Map) {
-        availableUpdate = AppReleaseInfo.fromJson(
-          Map<String, dynamic>.from(relMap),
-        );
+        availableUpdate = AppReleaseInfo.fromJson(Map<String, dynamic>.from(relMap));
       } else if (manual) {
         final ver = (res['currentVersion'] ?? appVersion).toString();
         showToast('已是最新版本（v$ver）');
       }
     } catch (e) {
       if (manual && !_disposed) {
-        final hint = settings.updateMirrorPrefix.isEmpty
-            ? '（国内网络可在下方配置更新加速镜像）'
+        final hint = (settings.updateMirrorPrefix.isEmpty && settings.proxyMode != 'manual')
+            ? '（可在下方配置网络代理或更新加速镜像）'
             : '';
         showToast('检查更新失败：$e$hint');
       }
@@ -1138,6 +1008,80 @@ extension AppControllerSourcesExt on AppController {
         notifyListeners();
       }
     }
+  }
+
+  Future<void> openReleaseListModal() async {
+    showReleaseListModal = true;
+    notifyListeners();
+    await loadReleaseList();
+  }
+
+  void closeReleaseListModal() {
+    if (!showReleaseListModal) return;
+    showReleaseListModal = false;
+    notifyListeners();
+  }
+
+  Future<void> loadReleaseList() async {
+    if (core == null || loadingReleaseList) return;
+    loadingReleaseList = true;
+    releaseListError = null;
+    notifyListeners();
+    try {
+      final res = await core!.invoke('app.list_releases', {}) as Map<String, dynamic>;
+      if (_disposed) return;
+      isInstalledWindows = res['isInstalledWindows'] == true;
+      final raw = res['releases'];
+      if (raw is List) {
+        releaseList = raw.whereType<Map>().map((e) => AppReleaseInfo.fromJson(Map<String, dynamic>.from(e))).toList();
+      } else {
+        releaseList = const [];
+      }
+    } catch (e) {
+      if (!_disposed) {
+        releaseListError = e.toString().replaceFirst(RegExp(r'^\[[^\]]+\]\s*'), '');
+      }
+    } finally {
+      if (!_disposed) {
+        loadingReleaseList = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> installOrDownloadRelease(AppReleaseInfo release) async {
+    if (Platform.isWindows && release.isInstaller && core != null) {
+      if (installingReleaseTag != null) return;
+      installingReleaseTag = release.tag;
+      notifyListeners();
+      try {
+        showToast('正在下载 v${release.version} 安装包并校验 SHA-256…');
+        await core!.invoke('app.install_windows_release', {
+          'assetUrl': release.assetUrl,
+          'assetName': release.assetName,
+          if (release.sha256 != null && release.sha256!.isNotEmpty) 'sha256': release.sha256,
+        });
+        if (_disposed) return;
+        showToast('安装程序已启动，即将自动覆盖安装并重启…');
+        availableUpdate = null;
+        showReleaseListModal = false;
+        notifyListeners();
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        exit(0);
+      } catch (e) {
+        if (!_disposed) {
+          final msg = e.toString().replaceFirst(RegExp(r'^\[[^\]]+\]\s*'), '');
+          showToast('下载或启动安装程序失败：$msg');
+        }
+      } finally {
+        if (!_disposed) {
+          installingReleaseTag = null;
+          notifyListeners();
+        }
+      }
+      return;
+    }
+    await openExternalUrl(release.downloadUrl);
   }
 
   void dismissAvailableUpdate() {
@@ -1164,12 +1108,9 @@ extension AppControllerSourcesExt on AppController {
   Future<String?> setUpdateMirrorPrefix(String raw) async {
     if (core == null) return '核心尚未就绪';
     try {
-      final res = await core!.invoke('app.set_update_mirror', {'mirror': raw})
-          as Map<String, dynamic>;
+      final res = await core!.invoke('app.set_update_mirror', {'mirror': raw}) as Map<String, dynamic>;
       if (!_disposed && res['settings'] is Map) {
-        settings = AppSettings.fromJson(
-          Map<String, dynamic>.from(res['settings'] as Map),
-        );
+        settings = AppSettings.fromJson(Map<String, dynamic>.from(res['settings'] as Map));
         notifyListeners();
       }
       final saved = (res['mirror'] ?? '').toString();
@@ -1177,6 +1118,71 @@ extension AppControllerSourcesExt on AppController {
       return null;
     } catch (e) {
       return e.toString().replaceFirst(RegExp(r'^\[[^\]]+\]\s*'), '');
+    }
+  }
+
+  Future<String?> setNetworkProxy({required String mode, required String url}) async {
+    if (core == null) return '核心尚未就绪';
+    try {
+      final res = await core!.invoke('app.set_proxy', {'mode': mode, 'url': url}) as Map<String, dynamic>;
+      if (_disposed) return null;
+      if (res['settings'] is Map) {
+        settings = AppSettings.fromJson(Map<String, dynamic>.from(res['settings'] as Map));
+      }
+      if (res['status'] is Map) {
+        final st = Map<String, dynamic>.from(res['status'] as Map);
+        final sys = st['systemProxy']?.toString().trim();
+        detectedSystemProxy = (sys != null && sys.isNotEmpty) ? sys : null;
+      }
+      IdjDesktopHttpOverrides.configure(
+        mode: settings.proxyMode,
+        manualUrl: settings.proxyUrl,
+        detectedSystemUrl: detectedSystemProxy,
+      );
+      lastProxyTestOk = null;
+      lastProxyTestMessage = null;
+      notifyListeners();
+      final label = switch (settings.proxyMode) {
+        'manual' => '已启用手动代理：${settings.proxyUrl}',
+        'direct' => '已切换为强制直连（禁用代理）',
+        _ => detectedSystemProxy != null ? '已跟随系统代理（$detectedSystemProxy）' : '已切换为跟随系统代理',
+      };
+      showToast(label);
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst(RegExp(r'^\[[^\]]+\]\s*'), '');
+    }
+  }
+
+  Future<void> testNetworkProxy({required String mode, required String url}) async {
+    if (core == null || testingProxy) return;
+    testingProxy = true;
+    lastProxyTestOk = null;
+    lastProxyTestMessage = null;
+    notifyListeners();
+    try {
+      final res = await core!.invoke('app.test_proxy', {'mode': mode, 'url': url}) as Map<String, dynamic>;
+      if (_disposed) return;
+      final ms = (res['elapsedMs'] as num?)?.toInt() ?? 0;
+      final status = (res['status'] as num?)?.toInt() ?? 200;
+      final sys = res['systemProxy']?.toString().trim();
+      if (sys != null && sys.isNotEmpty) {
+        detectedSystemProxy = sys;
+      }
+      lastProxyTestOk = true;
+      lastProxyTestMessage = '代理连通正常 · ${ms}ms（HTTP $status）';
+      showToast(lastProxyTestMessage!);
+    } catch (e) {
+      if (_disposed) return;
+      final clean = e.toString().replaceFirst(RegExp(r'^\[[^\]]+\]\s*'), '');
+      lastProxyTestOk = false;
+      lastProxyTestMessage = clean;
+      showToast(clean);
+    } finally {
+      if (!_disposed) {
+        testingProxy = false;
+        notifyListeners();
+      }
     }
   }
 

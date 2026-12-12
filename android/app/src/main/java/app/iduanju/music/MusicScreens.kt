@@ -143,6 +143,7 @@ import app.iduanju.IdjApp
 import app.iduanju.ui.LocalNavigate
 import app.iduanju.ui.components.LocalLayoutMetrics
 import app.iduanju.ui.home.rootBottomInset
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -189,6 +190,7 @@ fun MusicHomePage(
     var loadingCharts by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var searchPlaylists by remember { mutableStateOf<List<MusicPlaylist>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var showYueqian by remember { mutableStateOf(false) }
     var yueqianHook by remember { mutableStateOf("谁都只得那双手 靠拥抱亦难任你拥有") }
@@ -349,22 +351,34 @@ fun MusicHomePage(
                     searchText = searchText,
                     onSearchTextChange = {
                         searchText = it
-                        if (it.isBlank()) searchResults = emptyList()
+                        if (it.isBlank()) {
+                            searchResults = emptyList()
+                            searchPlaylists = emptyList()
+                        }
                     },
                     onSearchSubmit = {
                         scope.launch {
                             searching = true
-                            searchResults = MusicProviderHub.searchAll(
-                                searchText,
-                                store.enabledOnlineSources,
-                                store.nasTracks,
-                                store.cookieMap(),
-                            )
+                            val q = searchText
+                            val tracksTask = async {
+                                MusicProviderHub.searchAll(
+                                    q,
+                                    store.enabledOnlineSources,
+                                    store.nasTracks,
+                                    store.cookieMap(),
+                                )
+                            }
+                            val playlistsTask = async {
+                                MusicProviderHub.searchPlaylists(q, 16)
+                            }
+                            searchResults = tracksTask.await()
+                            searchPlaylists = playlistsTask.await()
                             searching = false
                         }
                     },
                     searching = searching,
                     searchResults = searchResults,
+                    searchPlaylists = searchPlaylists,
                     searchPlaceholder = searchPlaceholder,
                     heroTracks = heroTracks,
                     charts = visibleCharts,

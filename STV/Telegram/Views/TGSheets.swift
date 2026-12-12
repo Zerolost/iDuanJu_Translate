@@ -68,11 +68,12 @@ struct TGBlockSheet: View {
 struct TGBotSheet: View {
     let link: TGBotLink
     @ObservedObject private var td = TDLibService.shared
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @StateObject private var coordinator = TGActionCoordinator()
     @State private var replies: [TGPost] = []
     @State private var running = false
     @State private var error: String?
-
     var body: some View {
         DSSheet("机器人链接", subtitle: "@\(link.bot)") {
             ScrollView {
@@ -83,7 +84,7 @@ struct TGBotSheet: View {
                          : "以账号身份与机器人交互需要先在「频道 → 管理 → TDLib 登录」登录（\(td.state.label)）。也可以直接在 Telegram 里打开。")
                         .dsFont(13, relativeTo: .footnote).foregroundStyle(STVTheme.secondary).lineSpacing(3)
                     if let error { Text(error).dsFont(13, relativeTo: .footnote).foregroundStyle(DSTone.danger) }
-                    ForEach(replies) { p in TGPostCard(post: p, channel: nil).padding(.horizontal, -16) }
+                    ForEach(replies) { p in TGPostCard(post: p, channel: nil, actions: coordinator.actions).padding(.horizontal, -16) }
                 }
                 .padding(.horizontal, 20).padding(.bottom, 16)
             }
@@ -105,6 +106,11 @@ struct TGBotSheet: View {
             }
             .buttonStyle(PressScale(scale: 0.98))
         }
+        .tgActionHost(
+            coordinator,
+            onBeforeNavigate: { dismiss() },
+            onPostUpgraded: { u in if let idx = replies.firstIndex(where: { $0.id == u.id }) { replies[idx] = u } }
+        )
         .dsSheetChrome()
     }
 
@@ -342,8 +348,7 @@ struct TGSearchView: View {
     @State private var errors: [String] = []
     @State private var searching = false
     @State private var searched = false
-    @State private var viewer: ChannelFeedView.ViewerPayload?
-    @State private var actions = TGActions()
+    @StateObject private var coordinator = TGActionCoordinator()
 
     var body: some View {
         ScrollView {
@@ -362,7 +367,7 @@ struct TGSearchView: View {
                 ForEach(errors, id: \.self) { Text($0).dsFont(12, relativeTo: .caption).foregroundStyle(STVTheme.accentWarm).padding(.horizontal, 16).padding(.bottom, 6) }
                 if searched && results.isEmpty && !searching { DSEmptyState("没有结果", systemImage: "magnifyingglass") }
                 ForEach(results) { p in
-                    TGPostCard(post: p, channel: store.channel(p.channel), actions: actions)
+                    TGPostCard(post: p, channel: store.channel(p.channel), actions: coordinator.actions)
                     Hairline().padding(.leading, 66)
                 }
                 if searching { DSLoading() }
@@ -376,12 +381,10 @@ struct TGSearchView: View {
         .dsNavigation("搜索频道")
         .compatOnChange(of: online) { if searched { run() } }
         .compatOnChange(of: channel) { if searched { run() } }
-        .fullScreenCover(item: $viewer) { v in ImageViewer(items: v.urls.map { .init(url: $0) }, index: v.index) }
-        .onAppear {
-            actions.openImages = { p, _ in viewer = .init(urls: p.media.filter { $0.kind == .photo }.map(\.thumb), index: 0) }
-            actions.playVideo = { p, i in if let s = TGVideoProvider.series(p, media: i, channel: store.channel(p.channel)) { Router.push(.play(s, 0)) } }
-            actions.download = { p, i in TGDownloads.shared.enqueue(post: p, media: i, channel: store.channel(p.channel)) }
-        }
+        .tgActionHost(
+            coordinator,
+            onPostUpgraded: { u in if let idx = results.firstIndex(where: { $0.id == u.id }) { results[idx] = u } }
+        )
     }
 
     private func run() {
@@ -622,8 +625,7 @@ struct TDChatView: View {
     @State private var q = ""
     @State private var error: String?
     @State private var loading = false
-    @State private var viewer: ChannelFeedView.ViewerPayload?
-    @State private var actions = TGActions()
+    @StateObject private var coordinator = TGActionCoordinator()
 
     var body: some View {
         let channel = TGChannel(username: title)
@@ -632,7 +634,7 @@ struct TDChatView: View {
                 SearchField(text: $q, placeholder: "搜索本频道（searchChatMessages）", onSubmit: { Task { await search() } }).padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 10)
                 if let error { Text(error).dsFont(12, relativeTo: .caption).foregroundStyle(STVTheme.accentWarm).padding(.horizontal, 16) }
                 ForEach(posts) { p in
-                    TGPostCard(post: p, channel: channel, actions: actions)
+                    TGPostCard(post: p, channel: channel, actions: coordinator.actions)
                     Hairline().padding(.leading, 66)
                 }
                 if loading { DSLoading() }
@@ -643,15 +645,11 @@ struct TDChatView: View {
         }
         .dsNavigation(title)
         .task { await more() }
-        .fullScreenCover(item: $viewer) { v in ImageViewer(items: v.urls.map { .init(url: $0) }, index: v.index) }
-        .onAppear {
-            actions.openImages = { p, _ in viewer = .init(urls: p.media.filter { $0.kind == .photo }.map(\.thumb), index: 0) }
-            actions.playVideo = { p, i in
-                guard let v = p.media[i].video else { return }
-                Router.push(.play(HGSeries(source: .telegram, seriesId: "td/\(p.channel)/\(p.msgId)/\(i)", title: title, cover: p.media[i].thumb,
-                                           duration: p.media[i].duration, orientation: "landscape", page: v), 0))
-            }
-        }
+        .tgActionHost(
+            coordinator,
+            channelLookup: { _ in TGChannel(username: "td\(chatId)", title: title) },
+            onPostUpgraded: { u in if let idx = posts.firstIndex(where: { $0.id == u.id }) { posts[idx] = u } }
+        )
     }
 
     private func more() async {

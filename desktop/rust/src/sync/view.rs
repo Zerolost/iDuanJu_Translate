@@ -77,6 +77,14 @@ pub const PLUGIN_BUNDLES: CollectionSpec = CollectionSpec {
     legacy_key: None,
     accepts: accepts_plugin_bundle,
 };
+pub const TG_CHANNELS: CollectionSpec = CollectionSpec {
+    name: "tgChannels",
+    id_field: "username",
+    fields: &["username", "title", "isAdult", "adBlock"],
+    location: Location::Portable("tgChannels"),
+    legacy_key: None,
+    accepts: accepts_tg_channel,
+};
 pub const HOME_FOLDERS: CollectionSpec = CollectionSpec {
     name: "homeFolders",
     id_field: "id",
@@ -85,8 +93,13 @@ pub const HOME_FOLDERS: CollectionSpec = CollectionSpec {
     legacy_key: None,
     accepts: accepts_home_folder,
 };
-pub const COLLECTIONS: [&CollectionSpec; 4] =
-    [&CMS_SITES, &PLUGIN_SUBSCRIPTIONS, &PLUGIN_BUNDLES, &HOME_FOLDERS];
+pub const COLLECTIONS: [&CollectionSpec; 5] = [
+    &CMS_SITES,
+    &PLUGIN_SUBSCRIPTIONS,
+    &PLUGIN_BUNDLES,
+    &TG_CHANNELS,
+    &HOME_FOLDERS,
+];
 
 fn str_field<'a>(f: &'a Fields, key: &str) -> Option<&'a str> {
     f.get(key)
@@ -96,6 +109,10 @@ fn str_field<'a>(f: &'a Fields, key: &str) -> Option<&'a str> {
 
 fn accepts_any(_: &Fields) -> bool {
     true
+}
+
+fn accepts_tg_channel(f: &Fields) -> bool {
+    str_field(f, "username").is_some()
 }
 
 fn accepts_cms_site(f: &Fields) -> bool {
@@ -182,7 +199,12 @@ pub fn project_item(item: &Value, spec: &CollectionSpec) -> Option<(String, Fiel
             }
         }
     }
-    let id = str_field(&fields, spec.id_field)?.to_string();
+    let raw_id = str_field(&fields, spec.id_field)?;
+    let id = if spec.name == TG_CHANNELS.name {
+        raw_id.to_ascii_lowercase()
+    } else {
+        raw_id.to_string()
+    };
     (spec.accepts)(&fields).then_some((id, fields))
 }
 
@@ -283,7 +305,15 @@ pub fn project_portable(portable: &Value) -> SyncDoc {
 /// 本机条目覆盖到云端同 id 条目上：桌面认识的字段以本机为准（本机没有就删掉），其余字段保留。
 /// 云端里桌面无法表示的条目原样追加。
 fn overlay_items(remote: &[Value], local: &[Value], spec: &CollectionSpec) -> Vec<Value> {
-    let id_of = |v: &Value| v.get(spec.id_field).and_then(Value::as_str).map(str::to_string);
+    let id_of = |v: &Value| {
+        v.get(spec.id_field).and_then(Value::as_str).map(|s| {
+            if spec.name == TG_CHANNELS.name {
+                s.to_ascii_lowercase()
+            } else {
+                s.to_string()
+            }
+        })
+    };
     let local_ids: HashSet<String> = local.iter().filter_map(id_of).collect();
     let mut out: Vec<Value> = local
         .iter()

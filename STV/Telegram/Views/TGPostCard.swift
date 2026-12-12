@@ -22,18 +22,71 @@ enum TGFmt {
 /// Post text with tappable links. Link detection runs once per text, not once per body.
 @MainActor enum TGText {
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    private static let mentionRegex = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9_])@([A-Za-z0-9_]{4,32})(?![A-Za-z0-9_])")
     private final class Box { let value: AttributedString; init(_ v: AttributedString) { value = v } }
     private static let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 400; return c }()
+
     static func attributed(_ text: String) -> AttributedString {
-        if let hit = cache.object(forKey: text as NSString) { return hit.value }
-        var a = AttributedString(text)
+        attributed(TGPost(channel: "", msgId: 0, text: text))
+    }
+
+    static func attributed(_ post: TGPost) -> AttributedString {
+        let text = post.text
+        let cacheKey: NSString
+        if post.textLinks.isEmpty {
+            cacheKey = text as NSString
+        } else {
+            let suffix = post.textLinks.map { "\($0.offset):\($0.length):\($0.url)" }.joined(separator: "\t")
+            cacheKey = (text + "\0" + suffix) as NSString
+        }
+        if let hit = cache.object(forKey: cacheKey) { return hit.value }
+
         let ns = text as NSString
-        for m in detector?.matches(in: text, range: NSRange(location: 0, length: ns.length)) ?? [] {
-            guard let url = m.url, let r = Range(m.range, in: text),
-                  let lo = AttributedString.Index(r.lowerBound, within: a), let hi = AttributedString.Index(r.upperBound, within: a) else { continue }
+        let fullRange = NSRange(location: 0, length: ns.length)
+        var spans: [(NSRange, URL)] = []
+
+        func overlaps(_ r: NSRange) -> Bool {
+            spans.contains { NSIntersectionRange($0.0, r).length > 0 }
+        }
+
+        func makeURL(_ raw: String) -> URL? {
+            if let u = URL(string: raw) { return u }
+            return raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap(URL.init(string:))
+        }
+
+        // 1. Explicit UTF-16 entities (TDLib TextEntityTypeTextUrl/Url/Mention or HTML <a href>).
+        for tl in post.textLinks {
+            guard tl.offset >= 0, tl.length > 0, tl.offset + tl.length <= ns.length else { continue }
+            let r = NSRange(location: tl.offset, length: tl.length)
+            guard !overlaps(r), let u = makeURL(tl.url) else { continue }
+            spans.append((r, u))
+        }
+
+        // 2. Plain URLs via NSDataDetector (also claims mailto: ranges so user@domain isn't matched as @domain).
+        for m in detector?.matches(in: text, range: fullRange) ?? [] {
+            guard m.range.length > 0, !overlaps(m.range), let u = m.url else { continue }
+            spans.append((m.range, u))
+        }
+
+        // 3. @username mentions not already covered by an existing link.
+        for m in mentionRegex?.matches(in: text, range: fullRange) ?? [] {
+            let r = m.range(at: 0)
+            guard r.length > 0, !overlaps(r) else { continue }
+            let name = ns.substring(with: m.range(at: 1))
+            guard TGDeepLink.isValidUsername(name),
+                  !TGDeepLink.reservedSegments.contains(name.lowercased()),
+                  let u = URL(string: "https://t.me/\(name)") else { continue }
+            spans.append((r, u))
+        }
+
+        var a = AttributedString(text)
+        for (nsRange, url) in spans {
+            guard let r = Range(nsRange, in: text),
+                  let lo = AttributedString.Index(r.lowerBound, within: a),
+                  let hi = AttributedString.Index(r.upperBound, within: a) else { continue }
             a[lo..<hi].link = url
         }
-        cache.setObject(Box(a), forKey: text as NSString)
+        cache.setObject(Box(a), forKey: cacheKey)
         return a
     }
 }
@@ -46,6 +99,7 @@ final class TGActions {
     var download: (TGPost, Int) -> Void = { _, _ in }
     var block: (TGPost) -> Void = { _ in }
     var bot: (TGBotLink) -> Void = { _ in }
+    var openURL: (URL) -> Bool = { _ in false }
 }
 
 /// One post in the 朋友圈-style feed: avatar · name · time, text, media grid, buttons, link preview.
@@ -126,8 +180,9 @@ struct TGPostCard: View {
         VStack(alignment: .leading, spacing: 4) {
             // No `.textSelection` here: it copies the whole text only (the long-press menu already does) and puts a text
             // interaction on every card of the feed.
-            Text(TGText.attributed(post.text)).font(.body).foregroundStyle(STVTheme.text).lineLimit(expanded ? nil : 8)
+            Text(TGText.attributed(post)).font(.body).foregroundStyle(STVTheme.text).lineLimit(expanded ? nil : 8)
                 .tint(STVTheme.accent)
+                .environment(\.openURL, OpenURLAction { u in actions.openURL(u) ? .handled : .systemAction })
             if !expanded && (post.text.utf16.count > 260 || post.text.lazy.filter { $0 == "\n" }.prefix(8).count > 7) {
                 Button { withAnimation(DS.panel) { expanded = true } } label: { Text("全文").font(.subheadline.weight(.medium)).foregroundStyle(STVTheme.accent).contentShape(Rectangle().inset(by: -8)) }
                     .buttonStyle(.plain)
@@ -136,7 +191,9 @@ struct TGPostCard: View {
     }
 
     private func previewCard(_ p: TGLinkPreview) -> some View {
-        Button { if let u = URL(string: p.url) { openURL(u) } } label: {
+        Button {
+            if let u = URL(string: p.url), !actions.openURL(u) { openURL(u) }
+        } label: {
             HStack(alignment: .top, spacing: 8) {
                 Rectangle().fill(STVTheme.accent).frame(width: 3)
                 VStack(alignment: .leading, spacing: 2) {
@@ -157,7 +214,9 @@ struct TGPostCard: View {
         VStack(spacing: 6) {
             ForEach(Array(post.buttons.enumerated()), id: \.offset) { _, b in
                 Button {
-                    if let bot = TGBotLink(url: b.url) { actions.bot(bot) } else if let u = URL(string: b.url) { openURL(u) }
+                    if let u = URL(string: b.url), actions.openURL(u) { return }
+                    if let bot = TGBotLink(url: b.url) { actions.bot(bot) }
+                    else if let u = URL(string: b.url) { openURL(u) }
                 } label: {
                     Text(b.text).font(.subheadline).foregroundStyle(STVTheme.text).lineLimit(1).frame(maxWidth: .infinity, minHeight: 40)
                         .background(STVTheme.glass, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -168,7 +227,8 @@ struct TGPostCard: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 14) {
+        let tdReady = TDLibService.shared.state.isReady
+        return HStack(spacing: 14) {
             Text(TGFmt.date(post.date)).font(.caption).foregroundStyle(STVTheme.secondary)
             if !post.views.isEmpty { Label(post.views, systemImage: "eye").font(.caption).foregroundStyle(STVTheme.secondary) }
             Spacer()
@@ -176,12 +236,12 @@ struct TGPostCard: View {
                 Button { actions.bot(b) } label: { Label("@\(b.bot)", systemImage: "cpu").font(.caption) }
                     .foregroundStyle(STVTheme.accent).buttonStyle(.plain)
             }
-            if post.media.contains(where: { $0.video != nil || $0.kind == .photo }) {
+            if post.media.contains(where: { $0.video != nil || $0.kind == .photo || ($0.kind == .video && tdReady) }) {
                 Button { actions.download(post, firstDownloadable) } label: { Image(systemName: "arrow.down.circle").contentShape(Rectangle().inset(by: -10)) }
                     .foregroundStyle(STVTheme.secondary).buttonStyle(PressScale())
                     .accessibilityLabel("下载").accessibilityIdentifier("tg.download.\(post.id)")
             }
-            Button { if let u = URL(string: post.permalink) { openURL(u) } } label: { Image(systemName: "paperplane").contentShape(Rectangle().inset(by: -10)) }
+            Button { TGDeepLink.openExternally(post.permalink, using: openURL) } label: { Image(systemName: "paperplane").contentShape(Rectangle().inset(by: -10)) }
                 .foregroundStyle(STVTheme.secondary).buttonStyle(PressScale()).accessibilityLabel("在 Telegram 中打开")
         }
     }
@@ -195,7 +255,7 @@ struct TGPostCard: View {
         }
         Button { UIPasteboard.general.string = post.permalink } label: { Label("复制链接", systemImage: "link") }
         if !post.text.isEmpty { Button { UIPasteboard.general.string = post.text } label: { Label("复制文字", systemImage: "doc.on.doc") } }
-        Button { if let u = URL(string: post.permalink) { openURL(u) } } label: { Label("在 Telegram 中打开", systemImage: "paperplane") }
+        Button { TGDeepLink.openExternally(post.permalink, using: openURL) } label: { Label("在 Telegram 中打开", systemImage: "paperplane") }
     }
 }
 
@@ -232,7 +292,8 @@ struct TGMediaGrid: View {
                 if it.spoiler { CoverBackdrop(url: it.thumb) }
                 else { CoverView(url: it.thumb, corner: 0, maxPixelSize: post.media.count == 1 ? CoverPixels.hero : CoverPixels.poster) }
                 if it.kind != .photo {
-                    Image(systemName: it.video == nil ? "paperplane.fill" : "play.fill")
+                    let needsExternal = it.video == nil && !TDLibService.shared.state.isReady
+                    Image(systemName: needsExternal ? "paperplane.fill" : "play.fill")
                         .font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
                         .frame(width: 44, height: 44).background(.black.opacity(0.42), in: Circle())
                     if it.duration > 0 {

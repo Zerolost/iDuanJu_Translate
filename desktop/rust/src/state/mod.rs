@@ -16,8 +16,10 @@ use crate::settings_patch::apply_settings_patch;
 use crate::sync::base::delete_base;
 use crate::sync::flow::run_webdav_sync;
 use crate::sync::music::canonical_track_key;
+use crate::telegram::mtproto::TgMtprotoManager;
 use crate::updater::{
-    fetch_newer_release, normalize_mirror_prefix, should_auto_check, UpdateCheckOutcome,
+    download_and_launch_windows_installer, fetch_newer_release, fetch_release_list,
+    is_installed_windows_build, normalize_mirror_prefix, should_auto_check, UpdateCheckOutcome,
     AUTO_CHECK_INTERVAL_MS,
 };
 use parking_lot::RwLock;
@@ -32,6 +34,7 @@ mod helpers;
 mod media;
 mod music;
 mod plugins;
+mod telegram;
 
 use self::helpers::str_vec;
 
@@ -41,6 +44,7 @@ pub struct CoreEngine {
     pub plugins_dir: PathBuf,
     pub proxy: ProxyServer,
     pub logs: Arc<RwLock<VecDeque<CoreLogEntry>>>,
+    pub tg: Arc<TgMtprotoManager>,
 }
 
 impl CoreEngine {
@@ -51,6 +55,11 @@ impl CoreEngine {
             .build()
             .map_err(|e| format!("Tokio 启动失败：{}", e))?;
         let store = LibraryStore::open(data_dir)?;
+        let _ = crate::net_proxy::set_global_proxy(
+            &store.state.settings.proxy_mode,
+            &store.state.settings.proxy_url,
+            true,
+        );
         let plugins_dir = store.plugins_dir.clone();
         let logs = Arc::new(RwLock::new(VecDeque::with_capacity(400)));
         let proxy_log_sink: LogSink = {
@@ -68,13 +77,17 @@ impl CoreEngine {
                 });
             })
         };
-        let proxy = rt.block_on(ProxyServer::start_with_logs(Some(proxy_log_sink)))?;
+        let proxy = rt.block_on(ProxyServer::start_with_logs(Some(proxy_log_sink.clone())))?;
+        let tg = TgMtprotoManager::new(store.data_dir.clone(), proxy.port, Some(proxy_log_sink));
+        proxy.set_tg_handler(tg.clone());
+        tg.maybe_auto_restore(&rt);
         let engine = Self {
             rt,
             store: Arc::new(RwLock::new(store)),
             plugins_dir,
             proxy,
             logs,
+            tg,
         };
         engine.push_log(
             "core",
@@ -147,6 +160,7 @@ impl CoreEngine {
                     "musicPluginCount": s.state.music_plugins.len() + idj_music,
                     "maccmsCount": s.state.maccms_sites.len(),
                     "liveSourceCount": s.state.live_sources.len(),
+                    "proxyStatus": crate::net_proxy::proxy_status_json(),
                     "settings": s.state.settings
                 }))
             }
@@ -201,6 +215,83 @@ impl CoreEngine {
                 };
                 Ok(json!({ "error": err }))
             }
+            "proxy.wrap_stream" => {
+                let raw_url = str_p("url");
+                if raw_url.is_empty()
+                    || (!raw_url.starts_with("http://") && !raw_url.starts_with("https://"))
+                    || raw_url.starts_with("http://127.0.0.1:")
+                    || raw_url.starts_with("http://localhost:")
+                {
+                    return Ok(json!({ "url": raw_url }));
+                }
+                if !crate::security::is_safe_playback_url(&raw_url, true) {
+                    return Err(("E_PERMISSION".into(), "流地址不是安全的公网地址".into()));
+                }
+                let mut headers = std::collections::HashMap::new();
+                if let Some(obj) = p.get("headers").and_then(|v| v.as_object()) {
+                    for (k, v) in obj {
+                        if let Some(vs) = v.as_str() {
+                            headers.insert(k.clone(), vs.to_string());
+                        }
+                    }
+                }
+                let fmt = str_p("format");
+                let proxied = self.proxy.register_stream(crate::proxy::ProxyTicket {
+                    url: raw_url,
+                    headers,
+                    format: if fmt.is_empty() { "hls".into() } else { fmt },
+                    ..Default::default()
+                });
+                Ok(json!({ "url": proxied }))
+            }
+            "app.proxy_status" => Ok(crate::net_proxy::proxy_status_json()),
+            "app.set_proxy" => {
+                let raw_mode = p.get("mode").and_then(|v| v.as_str()).unwrap_or("system");
+                let raw_url = p.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let allow_empty = !raw_mode.trim().eq_ignore_ascii_case("manual");
+                let cfg = crate::net_proxy::set_global_proxy(raw_mode, raw_url, allow_empty)
+                    .map_err(|e| ("E_PARSE".into(), e))?;
+                if let Err(e) = self.proxy.reload_client() {
+                    return Err(("E_INTERNAL".into(), format!("重载本地流媒体代理失败：{}", e)));
+                }
+                let settings_snapshot = {
+                    let mut s = self.store.write();
+                    s.state.settings.proxy_mode = cfg.mode.clone();
+                    s.state.settings.proxy_url = cfg.url.clone();
+                    s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                    s.state.settings.clone()
+                };
+                self.push_log(
+                    "proxy",
+                    "OK",
+                    &format!(
+                        "网络代理策略已切换为 mode={} url={}",
+                        cfg.mode,
+                        if cfg.url.is_empty() { "<empty>" } else { &cfg.url }
+                    ),
+                );
+                Ok(json!({
+                    "mode": cfg.mode,
+                    "url": cfg.url,
+                    "status": crate::net_proxy::proxy_status_json(),
+                    "settings": settings_snapshot,
+                }))
+            }
+            "app.test_proxy" => {
+                let (saved_mode, saved_url) = {
+                    let s = self.store.read();
+                    (
+                        s.state.settings.proxy_mode.clone(),
+                        s.state.settings.proxy_url.clone(),
+                    )
+                };
+                let mode = p.get("mode").and_then(|v| v.as_str()).unwrap_or(&saved_mode);
+                let url = p.get("url").and_then(|v| v.as_str()).unwrap_or(&saved_url);
+                let target = p.get("target").and_then(|v| v.as_str());
+                crate::net_proxy::test_proxy_connectivity(mode, url, target)
+                    .await
+                    .map_err(|e| ("E_NETWORK".into(), e))
+            }
             "app.check_update" => {
                 let manual = p.get("manual").and_then(|v| v.as_bool()).unwrap_or(false);
                 let platform = {
@@ -228,6 +319,15 @@ impl CoreEngine {
                             has_update: false,
                             skipped: true,
                             reason: Some("disabled".to_string()),
+                            release: None,
+                        }));
+                    }
+                    if !platform.eq_ignore_ascii_case("windows") {
+                        return Ok(json!(UpdateCheckOutcome {
+                            current_version: APP_VERSION.to_string(),
+                            has_update: false,
+                            skipped: true,
+                            reason: Some("unsupported_platform".to_string()),
                             release: None,
                         }));
                     }
@@ -292,13 +392,66 @@ impl CoreEngine {
                 s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
                 Ok(json!({ "mirror": norm, "settings": s.state.settings }))
             }
+            "app.list_releases" => {
+                let platform = {
+                    let raw = str_p("platform");
+                    if raw.is_empty() {
+                        std::env::consts::OS.to_string()
+                    } else {
+                        raw
+                    }
+                };
+                let mirror = self.store.read().state.settings.update_mirror_prefix.clone();
+                let releases = fetch_release_list(&platform, &mirror)
+                    .await
+                    .map_err(|e| ("E_NETWORK".into(), e))?;
+                Ok(json!({
+                    "currentVersion": APP_VERSION,
+                    "platform": platform,
+                    "isInstalledWindows": is_installed_windows_build(),
+                    "releases": releases,
+                }))
+            }
+            "app.install_windows_release" => {
+                let asset_url = str_p("assetUrl");
+                let asset_name = str_p("assetName");
+                let sha256 = p.get("sha256").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let mirror = self.store.read().state.settings.update_mirror_prefix.clone();
+                let path = download_and_launch_windows_installer(
+                    &asset_url,
+                    &asset_name,
+                    sha256.as_deref(),
+                    &mirror,
+                )
+                .await
+                .map_err(|e| ("E_UPDATE".into(), e))?;
+                Ok(json!({
+                    "launched": true,
+                    "installerPath": path,
+                }))
+            }
 
             // -------- Settings & Library --------
             "settings.get" => Ok(json!(self.store.read().state.settings)),
             "settings.update" => {
                 // 按字段更新：只覆盖传来的键，避免同步期间被界面手里的旧整份设置覆盖
+                let mut next = {
+                    let s = self.store.read();
+                    apply_settings_patch(&s.state.settings, &p).map_err(|e| ("E_PARSE".into(), e))?
+                };
+                let proxy_touched = p.get("proxyMode").is_some() || p.get("proxyUrl").is_some();
+                if proxy_touched {
+                    let cfg = crate::net_proxy::set_global_proxy(
+                        &next.proxy_mode,
+                        &next.proxy_url,
+                        !next.proxy_mode.trim().eq_ignore_ascii_case("manual"),
+                    )
+                    .map_err(|e| ("E_PARSE".into(), e))?;
+                    next.proxy_mode = cfg.mode;
+                    next.proxy_url = cfg.url;
+                    let _ = self.proxy.reload_client();
+                }
                 let mut s = self.store.write();
-                let next = apply_settings_patch(&s.state.settings, &p).map_err(|e| ("E_PARSE".into(), e))?;
                 let webdav_cleared = s.state.settings.webdav.is_some() && next.webdav.is_none();
                 s.state.settings = next.clone();
                 s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
@@ -309,35 +462,62 @@ impl CoreEngine {
             }
             "library.snapshot" => {
                 let s = self.store.read();
+                let history = self.decorate_history_covers(&s.state.plugins, &s.state.history);
+                let favorites = self.decorate_favorite_covers(&s.state.plugins, &s.state.favorites);
                 Ok(json!({
                     "plugins": s.state.plugins,
                     "subscriptions": s.state.subscriptions,
                     "musicPlugins": s.state.music_plugins,
                     "maccmsSites": s.state.maccms_sites,
                     "liveSources": s.state.live_sources,
-                    "history": s.state.history,
-                    "favorites": s.state.favorites,
+                    "history": history,
+                    "favorites": favorites,
                     "musicFavorites": s.state.music_favorites,
                     "accountProfiles": s.state.account_profiles,
-                    "settings": s.state.settings
+                    "proxyStatus": crate::net_proxy::proxy_status_json(),
+                    "settings": s.state.settings,
+                    "tgChannels": s.state.tg_channels,
+                    "tgRules": s.state.tg_rules,
+                    "tgFilterMode": s.state.tg_filter_mode,
+                    "tgHeuristics": s.state.tg_heuristics,
+                    "tgBaseUrl": s.state.tg_base_url,
+                    "tgAuth": self.tg.status(),
                 }))
             }
             "history.upsert" => {
-                let item: WatchProgress =
+                let mut item: WatchProgress =
                     serde_json::from_value(p).map_err(|e| ("E_PARSE".into(), e.to_string()))?;
                 let mut s = self.store.write();
+                if item.cover.starts_with("http://127.0.0.1:") {
+                    item.cover = self
+                        .proxy
+                        .original_url_for_proxied(&item.cover)
+                        .or_else(|| {
+                            s.state
+                                .history
+                                .iter()
+                                .find(|h| h.sid == item.sid)
+                                .map(|h| h.cover.clone())
+                                .filter(|c| !c.starts_with("http://127.0.0.1:"))
+                        })
+                        .unwrap_or_default();
+                }
                 s.state.history.retain(|h| h.sid != item.sid);
                 s.state.history.insert(0, item);
                 s.state.history.truncate(200);
                 s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
-                Ok(json!(s.state.history))
+                Ok(json!(
+                    self.decorate_history_covers(&s.state.plugins, &s.state.history)
+                ))
             }
             "history.remove" => {
                 let sid = str_p("sid");
                 let mut s = self.store.write();
                 s.state.history.retain(|h| h.sid != sid);
                 s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
-                Ok(json!(s.state.history))
+                Ok(json!(
+                    self.decorate_history_covers(&s.state.plugins, &s.state.history)
+                ))
             }
             "history.clear" => {
                 let mut s = self.store.write();
@@ -346,9 +526,23 @@ impl CoreEngine {
                 Ok(json!(true))
             }
             "favorite.toggle" => {
-                let item: FavoriteMedia =
+                let mut item: FavoriteMedia =
                     serde_json::from_value(p).map_err(|e| ("E_PARSE".into(), e.to_string()))?;
                 let mut s = self.store.write();
+                if item.cover.starts_with("http://127.0.0.1:") {
+                    item.cover = self
+                        .proxy
+                        .original_url_for_proxied(&item.cover)
+                        .or_else(|| {
+                            s.state
+                                .favorites
+                                .iter()
+                                .find(|f| f.sid == item.sid)
+                                .map(|f| f.cover.clone())
+                                .filter(|c| !c.starts_with("http://127.0.0.1:"))
+                        })
+                        .unwrap_or_default();
+                }
                 let existed = s.state.favorites.iter().any(|f| f.sid == item.sid);
                 if existed {
                     s.state.favorites.retain(|f| f.sid != item.sid);
@@ -356,14 +550,17 @@ impl CoreEngine {
                     s.state.favorites.insert(0, item);
                 }
                 s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
-                Ok(json!({ "favorited": !existed, "favorites": s.state.favorites }))
+                let decorated = self.decorate_favorite_covers(&s.state.plugins, &s.state.favorites);
+                Ok(json!({ "favorited": !existed, "favorites": decorated }))
             }
             "favorite.remove" => {
                 let sid = str_p("sid");
                 let mut s = self.store.write();
                 s.state.favorites.retain(|f| f.sid != sid);
                 s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
-                Ok(json!(s.state.favorites))
+                Ok(json!(
+                    self.decorate_favorite_covers(&s.state.plugins, &s.state.favorites)
+                ))
             }
 
             // -------- idj1 Plugins Install / Manage / Run --------
@@ -942,6 +1139,17 @@ impl CoreEngine {
                 self.music_playlists(if pid.is_empty() { None } else { Some(pid.as_str()) })
                     .await
             }
+            "music.search_playlists" => {
+                let query = str_p("query");
+                let pid = str_p("pluginId");
+                let limit = p.get("limit").and_then(|v| v.as_u64()).unwrap_or(18) as usize;
+                self.music_search_playlists(
+                    &query,
+                    if pid.is_empty() { None } else { Some(pid.as_str()) },
+                    limit,
+                )
+                .await
+            }
             "music.playlist_detail" => {
                 let pid = str_p("pluginId");
                 let id = str_p("id");
@@ -1316,6 +1524,7 @@ impl CoreEngine {
                 self.push_log("sync", "OK", "WebDAV 三方合并同步完成");
                 Ok(json!({ "syncedAtMs": now, "pulled": pulled }))
             }
+            other if other.starts_with("tg.") => self.dispatch_telegram(other, p).await,
             _ => Err(("E_UNSUPPORTED".into(), format!("未知接口：{}", method))),
         }
     }
@@ -1413,11 +1622,13 @@ async fn fetch_tvbox_text(raw_url: &str) -> Result<String, (String, String)> {
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(("E_INVALID".into(), "仅支持 http(s) 直播/配置链接".into()));
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-        .build()
-        .map_err(|e| ("E_NETWORK".into(), e.to_string()))?;
+    let client = crate::net_proxy::apply_proxy_policy(
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+    )
+    .build()
+    .map_err(|e| ("E_NETWORK".into(), e.to_string()))?;
     let resp = client
         .get(url)
         .send()

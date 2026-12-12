@@ -7,6 +7,7 @@ pub mod library;
 pub mod maccms_tvbox;
 pub mod models;
 pub mod music_runtime;
+pub mod net_proxy;
 pub mod novel;
 pub mod plugin_runtime;
 pub mod proxy;
@@ -14,6 +15,7 @@ pub mod security;
 pub mod settings_patch;
 pub mod state;
 pub mod sync;
+pub mod telegram;
 pub mod updater;
 
 use crate::models::RpcResponse;
@@ -32,6 +34,7 @@ fn to_c_string(s: String) -> *mut c_char {
 }
 
 /// Initializes the global Rust core engine (idempotent). Returns JSON `RpcResponse`.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[no_mangle]
 pub extern "C" fn idj_init(data_dir_ptr: *const c_char) -> *mut c_char {
     let dir_str = if data_dir_ptr.is_null() {
@@ -62,6 +65,7 @@ pub extern "C" fn idj_init(data_dir_ptr: *const c_char) -> *mut c_char {
 
 /// Invokes a named RPC command on the Rust core engine and returns a heap-allocated UTF-8 JSON string.
 /// Caller MUST release the returned string via `idj_free_string`.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[no_mangle]
 pub extern "C" fn idj_invoke(method_ptr: *const c_char, params_ptr: *const c_char) -> *mut c_char {
     let Some(eng) = ENGINE.get() else {
@@ -92,6 +96,7 @@ pub extern "C" fn idj_proxy_port() -> u16 {
 }
 
 /// Frees any string returned by `idj_init` or `idj_invoke`.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[no_mangle]
 pub extern "C" fn idj_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
@@ -1326,6 +1331,91 @@ mod tests {
             snap2["accountProfiles"]["com.test.hgsync"]["lastSyncNote"],
             json!("已同步第 47 集到红果")
         );
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn music_search_playlists_invokes_idj1_plugin_and_proxies_heic_covers() {
+        let tmp = std::env::temp_dir().join(format!("idj_music_pl_search_{}", uuid::Uuid::new_v4()));
+        let eng = state::CoreEngine::init(tmp.clone()).unwrap();
+        let archive = json!({
+            "manifest": {
+                "schema": 1,
+                "id": "com.test.musicpl",
+                "name": "测试音乐源",
+                "version": "1.0.0",
+                "author": { "name": "test" },
+                "type": "music",
+                "adult": false,
+                "minAppVersion": "1.0.0",
+                "entry": "main.js",
+                "permissions": {
+                    "http": ["example.com"],
+                    "media": ["p6-novel.byteimg.com", "img.example.com"],
+                    "storage": false
+                },
+                "capabilities": ["play", "playlists", "searchPlaylists", "playlistDetail"]
+            },
+            "files": {
+                "main.js": r#"
+                    export default {
+                        async play() { return { url: "https://img.example.com/a.mp3" }; },
+                        async playlists() { return { items: [] }; },
+                        async searchPlaylists({ keyword, limit }) {
+                            return {
+                                items: [
+                                    {
+                                        id: "pl-101",
+                                        name: keyword + " 精选歌单",
+                                        subtitle: "在线歌单 · 42 首",
+                                        cover: "https://p6-novel.byteimg.com/origin/a~tplv-noop.heic",
+                                        trackCount: 42,
+                                        playCountText: "120万"
+                                    }
+                                ].slice(0, limit || 10)
+                            };
+                        },
+                        async playlistDetail({ id }) {
+                            return {
+                                tracks: [
+                                    { id: "t1", title: "晴天", artist: "周杰伦", album: "叶惠美", cover: "", duration: 269 }
+                                ]
+                            };
+                        }
+                    };
+                "#
+            }
+        });
+        assert!(
+            eng.invoke("plugin.install_text", json!({ "text": archive.to_string() }))
+                .ok
+        );
+        let res = eng.invoke(
+            "music.search_playlists",
+            json!({ "query": "周杰伦", "limit": 10 }),
+        );
+        assert!(res.ok, "music.search_playlists failed: {:?}", res.error);
+        let data = res.data.unwrap();
+        assert_eq!(data["onlineSources"], json!(1));
+        let pls = data["playlists"].as_array().unwrap();
+        assert_eq!(pls.len(), 1);
+        assert_eq!(pls[0]["id"], json!("pl-101"));
+        assert_eq!(pls[0]["name"], json!("周杰伦 精选歌单"));
+        assert_eq!(pls[0]["trackCount"], json!(42));
+        // HEIC cover from music playlist search must automatically route through local PNG proxy
+        let cover = pls[0]["cover"].as_str().unwrap();
+        assert!(
+            cover.starts_with("http://127.0.0.1:"),
+            "expected proxied cover URL for HEIC playlist cover, got: {cover}"
+        );
+
+        let det = eng.invoke(
+            "music.playlist_detail",
+            json!({ "pluginId": "com.test.musicpl", "id": "pl-101" }),
+        );
+        assert!(det.ok);
+        assert_eq!(det.data.unwrap()["tracks"].as_array().unwrap().len(), 1);
 
         let _ = std::fs::remove_dir_all(tmp);
     }

@@ -22,14 +22,27 @@ final class TGStore: ObservableObject {
     @Published var heuristics = true { didSet { saveSettings() } }
     @Published var lastRefresh: Date?
 
-    private let d = UserDefaults.standard
-    private let dir: URL = {
-        let u = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("stv-tg", isDirectory: true)
-        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
-        return u
-    }()
+    private let d: UserDefaults
+    private let dir: URL
+    private let tdService: TDLibService
+    private let webPage: (String, Int?, String?) async throws -> TGChannelPage
 
-    private init() {
+    init(
+        defaults: UserDefaults = .standard,
+        cacheDir: URL? = nil,
+        td: TDLibService? = nil,
+        webPage: ((String, Int?, String?) async throws -> TGChannelPage)? = nil
+    ) {
+        self.d = defaults
+        let targetDir = cacheDir ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("stv-tg", isDirectory: true)
+        try? FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        self.dir = targetDir
+        self.tdService = td ?? TDLibService.shared
+        self.webPage = webPage ?? { channel, before, query in
+            try await TGClient.shared.page(channel, before: before, query: query)
+        }
+
         if let data = d.data(forKey: "stv.tg.channels"), let c = try? JSONDecoder().decode([TGChannel].self, from: data) {
             channels = c
         } else {
@@ -37,12 +50,22 @@ final class TGStore: ObservableObject {
         }
         #if DEBUG
         // UI tests / screenshots: STV_TG_CHANNELS=telegram,durov replaces the subscription list for this run.
-        if let e = ProcessInfo.processInfo.environment["STV_TG_CHANNELS"] {
+        if cacheDir == nil, let e = ProcessInfo.processInfo.environment["STV_TG_CHANNELS"] {
             channels = e.split(separator: ",").map { TGChannel(username: String($0)) }
         }
-        if Self.isolated { cacheLoaded = true; return }   // fixture runs: in-memory rules / posts only
+        if cacheDir == nil, Self.isolated { cacheLoaded = true; return }   // fixture runs: in-memory rules / posts only
         #endif
         loadSettings()
+        if cacheDir != nil {
+            for c in channels {
+                if let data = try? Data(contentsOf: file(c.id)),
+                   let old = try? JSONDecoder().decode([TGPost].self, from: data) {
+                    posts[c.id] = old
+                }
+            }
+            cacheLoaded = true
+            return
+        }
         // Up to 600 posts per channel: read and decoded off the main thread, then merged under whatever arrived meanwhile.
         let files = channels.map { ($0.id, file($0.id)) }
         Task {
@@ -146,20 +169,36 @@ final class TGStore: ObservableObject {
     /// Channels TDLib reports as restricted for this account (banner offers 「显示敏感内容」 when allowed).
     @Published private(set) var tdRestricted: Set<String> = []
 
-    /// Restricted web preview → TDLib first (when logged in). Otherwise web first, TDLib as fallback.
+    /// TDLib-first when logged in (`waitUntilSettled()`); falls back to `t.me/s/` web preview only when TDLib
+    /// is not logged in, or on a non-restricted / non-private transient error when `previewUnavailable == nil`.
     private func load(_ c: TGChannel, older: Bool) async {
         guard !loading.contains(c.id) else { return }
         let before = older ? cursors[c.id] : nil
         if older && before == nil { return }
         loading.insert(c.id); defer { loading.remove(c.id) }
-        let td = TDLibService.shared
-        if older, backend[c.id] == .tdlib { await loadTD(c, before: before); return }
-        if !older, c.previewUnavailable != nil, await td.waitUntilSettled() { await loadTD(c, before: nil); return }
+
+        let tdReady = await tdService.waitUntilSettled()
+        if tdReady {
+            let result = await loadTD(c, before: before)
+            switch result {
+            case .loaded, .terminalError:
+                return
+            case .transientError(let errMsg):
+                let unavailable = (channel(c.id) ?? c).previewUnavailable != nil
+                if unavailable {
+                    errors[c.id] = errMsg
+                    return
+                }
+            }
+        }
+
         do {
-            let page = try await TGClient.shared.page(c.username, before: before)
+            let page = try await webPage(c.username, before, nil)
             errors[c.id] = nil; needsTDLogin.remove(c.id); tdRestricted.remove(c.id)
             merge(page.posts, into: c.id)
-            if older || cursors[c.id] == nil || (posts[c.id]?.count ?? 0) <= page.posts.count { cursors[c.id] = page.before; backend[c.id] = .web }
+            if older || cursors[c.id] == nil || backend[c.id] != .web || (posts[c.id]?.count ?? 0) <= page.posts.count {
+                cursors[c.id] = page.before; backend[c.id] = .web
+            }
             if var cur = channel(c.id) {
                 if let info = page.info {
                     cur.title = info.title; cur.avatar = info.avatar; cur.subscribers = info.subscribers; cur.about = info.about
@@ -177,34 +216,61 @@ final class TGStore: ObservableObject {
                 update(cur)
                 webError = "@\(c.username) 的网页预览被 Telegram 限制（\(why)）。"
             }
-            // Web failed (restricted preview, HTTP error, network) → TDLib if logged in.
-            if await td.waitUntilSettled() { await loadTD(c, before: older ? before : nil); return }
-            needsTDLogin.insert(c.id)
-            errors[c.id] = webError + (channel(c.id)?.previewUnavailable != nil ? "登录 TDLib 后可直接在这里读取。" : "")
+            if !tdReady, await tdService.waitUntilSettled() {
+                _ = await loadTD(c, before: before)
+                return
+            }
+            if !tdReady { needsTDLogin.insert(c.id) }
+            errors[c.id] = webError + (!tdReady && channel(c.id)?.previewUnavailable != nil ? "登录 TDLib 后可直接在这里读取。" : "")
         }
     }
 
+    private enum TDLoadOutcome {
+        case loaded
+        case terminalError
+        case transientError(String)
+    }
+
     /// TDLib: `searchPublicChat` → `getChatHistory` (paging by message id). Same post model / filters as web.
-    private func loadTD(_ c: TGChannel, before: Int?) async {
+    private func loadTD(_ c: TGChannel, before: Int?) async -> TDLoadOutcome {
         do {
-            let r = try await TDLibService.shared.channelPage(c.username, before: before)
+            let r = try await tdService.channelPage(c.username, before: before)
             errors[c.id] = nil; needsTDLogin.remove(c.id); tdRestricted.remove(c.id)
             merge(r.posts, into: c.id)
             if before != nil || cursors[c.id] == nil || backend[c.id] != .tdlib || (posts[c.id]?.count ?? 0) <= r.posts.count {
                 cursors[c.id] = r.before; backend[c.id] = .tdlib
             }
             if var cur = channel(c.id) {
-                if cur.title.isEmpty || cur.title == cur.username { cur.title = r.info.title }
+                if !r.info.title.isEmpty && (cur.title.isEmpty || cur.title == cur.username) { cur.title = r.info.title }
                 if cur.subscribers.isEmpty, r.info.memberCount > 0 { cur.subscribers = "\(r.info.memberCount) subscribers" }
                 update(cur)
             }
+            return .loaded
         } catch let e as TDError {
-            errors[c.id] = e.localizedDescription
-            if case .restricted = e { tdRestricted.insert(c.id) }
-            if case .notLoggedIn = e { needsTDLogin.insert(c.id) }
+            switch e {
+            case .restricted:
+                errors[c.id] = e.localizedDescription
+                tdRestricted.insert(c.id)
+                return .terminalError
+            case .privateChannel:
+                errors[c.id] = e.localizedDescription
+                return .terminalError
+            case .notLoggedIn:
+                needsTDLogin.insert(c.id)
+                return .transientError(e.localizedDescription)
+            case .notFound:
+                return .transientError(e.localizedDescription)
+            }
         } catch {
-            errors[c.id] = "TDLib：" + error.localizedDescription
+            return .transientError("TDLib：" + error.localizedDescription)
         }
+    }
+
+    /// Upgrades or inserts a single post (e.g. >20MB web-cached post upgraded to `tdfile://` via TDLib).
+    func upgradePost(_ post: TGPost) {
+        let id = post.channel.lowercased()
+        guard channel(id) != nil || posts[id] != nil else { return }
+        merge([post], into: id)
     }
 
     func merge(_ new: [TGPost], into id: String) {
@@ -212,7 +278,7 @@ final class TGStore: ObservableObject {
         for p in new { byId[p.msgId] = p }
         let all = byId.values.sorted { $0.msgId > $1.msgId }
         posts[id] = Array(all.prefix(600))
-        save(id)
+        if channel(id) != nil { save(id) }
     }
 
     // MARK: Feed
@@ -261,27 +327,39 @@ final class TGStore: ObservableObject {
             .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
     }
 
-    /// Remote search through `t.me/s/<c>?q=`; returns posts + per-channel cursors for paging.
+    /// Remote search: prefers TDLib `searchChatMessages` across all channels when TDLib is logged in,
+    /// falling back to `t.me/s/<c>?q=` when logged out (or on transient error if web preview is available).
     func remoteSearch(_ q: String, channel only: String? = nil, cursors: [String: Int]? = nil) async -> (posts: [TGPost], cursors: [String: Int], errors: [String]) {
         let chans = visibleChannels.filter { only == nil || $0.id == only!.lowercased() }
             .filter { cursors == nil || cursors?[$0.id] != nil }
         var out: [TGPost] = [], next: [String: Int] = [:], errs: [String] = []
-        // searchChatMessages for channels read through TDLib (restricted preview / web unreachable).
-        let tdReady = await TDLibService.shared.waitUntilSettled()
-        let useTD: Set<String> = tdReady ? Set(chans.filter { $0.previewUnavailable != nil || backend[$0.id] == .tdlib }.map(\.id)) : []
+        let tdReady = await tdService.waitUntilSettled()
+        let tdRef = tdService
+        let webRef = webPage
         await withTaskGroup(of: (String, Result<TGChannelPage, Error>).self) { g in
             for c in chans {
                 let before = cursors?[c.id]
-                let viaTD = useTD
                 g.addTask {
-                    do {
-                        if viaTD.contains(c.id) {
-                            let r = try await TDLibService.shared.channelPage(c.username, before: before, query: q)
+                    if tdReady {
+                        do {
+                            let r = try await tdRef.channelPage(c.username, before: before, query: q)
                             return (c.id, .success(TGChannelPage(info: nil, posts: r.posts, before: r.before)))
+                        } catch let tdErr as TDError {
+                            switch tdErr {
+                            case .restricted, .privateChannel:
+                                return (c.id, .failure(tdErr))
+                            default:
+                                if c.previewUnavailable != nil { return (c.id, .failure(tdErr)) }
+                            }
+                        } catch {
+                            if c.previewUnavailable != nil { return (c.id, .failure(error)) }
                         }
-                        return (c.id, .success(try await TGClient.shared.page(c.username, before: before, query: q)))
                     }
-                    catch { return (c.id, .failure(error)) }
+                    do {
+                        return (c.id, .success(try await webRef(c.username, before, q)))
+                    } catch {
+                        return (c.id, .failure(error))
+                    }
                 }
             }
             for await (id, r) in g {

@@ -38,7 +38,9 @@ enum TGParser {
         p.views = HTML.groups("class=\"tgme_widget_message_views\">([^<]*)<", raw)?[1] ?? ""
         // The post's own text is the last js-message_text (a reply quote comes first).
         if let body = HTML.all("<div class=\"tgme_widget_message_text[^\"]*js-message_text[^\"]*\"[^>]*>(.*?)</div>", raw).last?[1] {
-            p.text = text(body)
+            let rich = richText(body)
+            p.text = rich.text
+            p.textLinks = rich.textLinks
             p.links = HTML.all("<a [^>]*href=\"([^\"]+)\"", body).map { HTML.unescape($0[1]) }
                 .filter { $0.hasPrefix("http") || $0.hasPrefix("tg:") }
         }
@@ -88,11 +90,78 @@ enum TGParser {
     static func clock(_ s: String) -> Int { s.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) } }
 
     /// Message HTML → plain text keeping line breaks.
-    static func text(_ html: String) -> String {
-        var t = HTML.replace("<br\\s*/?>", html, "\n")
-        t = HTML.replace("<[^>]+>", t, "")
-        t = HTML.unescape(t)
-        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func text(_ html: String) -> String { richText(html).text }
+
+    /// Message HTML → plain text + UTF-16 anchor ranges for `<a href="...">...</a>`.
+    static func richText(_ html: String) -> (text: String, textLinks: [TGTextLink]) {
+        let ns = html as NSString
+        let tagRe = HTML.re("<[^>]+>")
+        let matches = tagRe.matches(in: html, range: NSRange(location: 0, length: ns.length))
+        var out = ""
+        var cursor = 0
+        var activeHref: (url: String, startUTF16: Int)?
+        var rawLinks: [TGTextLink] = []
+
+        func closeActive() {
+            guard let open = activeHref else { return }
+            let len = (out as NSString).length - open.startUTF16
+            if len > 0 { rawLinks.append(TGTextLink(offset: open.startUTF16, length: len, url: open.url)) }
+            activeHref = nil
+        }
+
+        for m in matches {
+            if m.range.location > cursor {
+                out += HTML.unescape(ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor)))
+            }
+            cursor = m.range.location + m.range.length
+            let tag = ns.substring(with: m.range)
+            let low = tag.lowercased()
+            if low == "<br>" || low.hasPrefix("<br ") || low.hasPrefix("<br/") || low.hasPrefix("<br\t") {
+                out += "\n"
+            } else if low == "<a>" || low.hasPrefix("<a ") || low.hasPrefix("<a\t") {
+                closeActive()
+                let href = HTML.attr(tag, "href")
+                let resolved: String
+                if href.hasPrefix("//") {
+                    resolved = "https:" + href
+                } else if href.hasPrefix("/") && !href.hasPrefix("/?") {
+                    resolved = "https://t.me" + href
+                } else {
+                    resolved = href
+                }
+                if resolved.hasPrefix("http://") || resolved.hasPrefix("https://") || resolved.hasPrefix("tg:") {
+                    activeHref = (resolved, (out as NSString).length)
+                }
+            } else if low.hasPrefix("</a") {
+                closeActive()
+            }
+        }
+        if cursor < ns.length {
+            out += HTML.unescape(ns.substring(with: NSRange(location: cursor, length: ns.length - cursor)))
+        }
+        closeActive()
+
+        let ws = CharacterSet.whitespacesAndNewlines
+        var startIdx = out.unicodeScalars.startIndex
+        while startIdx < out.unicodeScalars.endIndex, ws.contains(out.unicodeScalars[startIdx]) {
+            startIdx = out.unicodeScalars.index(after: startIdx)
+        }
+        guard startIdx < out.unicodeScalars.endIndex else { return ("", []) }
+        var endIdx = out.unicodeScalars.endIndex
+        while endIdx > startIdx {
+            let prev = out.unicodeScalars.index(before: endIdx)
+            if ws.contains(out.unicodeScalars[prev]) { endIdx = prev } else { break }
+        }
+        let leadingUTF16 = String(out.unicodeScalars[..<startIdx]).utf16.count
+        let trimmed = String(out.unicodeScalars[startIdx..<endIdx])
+        let trimmedUTF16 = (trimmed as NSString).length
+        let adjusted = rawLinks.compactMap { l -> TGTextLink? in
+            let lo = max(0, l.offset - leadingUTF16)
+            let hi = min(trimmedUTF16, l.offset + l.length - leadingUTF16)
+            guard hi > lo else { return nil }
+            return TGTextLink(offset: lo, length: hi - lo, url: l.url)
+        }
+        return (trimmed, adjusted)
     }
 
     /// `t.me/s/<name>` answered with a redirect to `t.me/<name>`: read the landing page for the reason.

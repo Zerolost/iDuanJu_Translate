@@ -123,13 +123,6 @@ class TrayService with TrayListener, WindowListener {
   }
 
   Future<void> _forceExit() async {
-    try {
-      await trayManager.destroy();
-    } catch (_) {}
-    try {
-      await windowManager.setPreventClose(false);
-      await windowManager.destroy();
-    } catch (_) {}
     await ctrl.quitApp();
   }
 

@@ -1,7 +1,5 @@
 package app.iduanju.tg
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -108,17 +106,9 @@ fun ChannelFeedPage(onPlay: (String) -> Unit) {
     val td = app.tdlib
     val adult = app.cms.adultUnlocked
     val go = LocalNavigate.current
-    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var only by rememberSaveable { mutableStateOf<String?>(null) }
-    var botSheet by remember { mutableStateOf<TGBotLink?>(null) }
-    val openExternal: (String) -> Unit = remember(ctx) {
-        { u -> runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
-    }
-    val open: (String) -> Unit = { u ->
-        val bot = TGBotLink.parse(u)
-        if (bot != null) botSheet = bot else openExternal(u)
-    }
+    val (actions, actionOverlays) = rememberTGActions(onPlay = onPlay)
     val feed by rememberFeed(store, only, adult)
     var manage by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
@@ -127,14 +117,6 @@ fun ChannelFeedPage(onPlay: (String) -> Unit) {
     val list = rememberLazyListState()
     ReportScrolled(list)
     LaunchedEffect(Unit) { if (store.visible(adult).all { store.posts[it.id].isNullOrEmpty() }) store.refresh(null, adult) }
-    val onMedia: (TGPost, Int) -> Unit = { p, i ->
-        val m = p.media[i]
-        if (m.kind == TGMedia.Kind.photo) openExternal(m.link.ifEmpty { p.permalink })
-        else if (m.video != null) {
-            td.cachePosts(listOf(p))
-            onPlay(TGVideo.sid(p, i))
-        } else { GlassToast.show("视频过大，网页预览不提供直链，请登录 TDLib 或在 Telegram 中打开", long = true); openExternal(m.link.ifEmpty { p.permalink }) }
-    }
 
     GlassPullToRefresh(refreshing, { if (!refreshing) scope.launch { refreshing = true; try { store.refresh(only, adult) } finally { refreshing = false } } }, Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = rootBottomInset() + 16.dp)) {
@@ -164,7 +146,9 @@ fun ChannelFeedPage(onPlay: (String) -> Unit) {
                             } else if (ch.id in store.tdRestricted) {
                                 GlassTextButton("TDLib 设置", Modifier.offset(x = (-12).dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) { go("tg/tdlib") }
                             }
-                            GlassTextButton("在 Telegram 中打开", Modifier.offset(x = (-12).dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) { openExternal("https://t.me/${ch.username}") }
+                            GlassTextButton("在 Telegram 中打开", Modifier.offset(x = (-12).dp), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) {
+                                actions.openExternalTelegram("https://t.me/${ch.username}")
+                            }
                         }
                     }
                 }
@@ -183,7 +167,14 @@ fun ChannelFeedPage(onPlay: (String) -> Unit) {
                     return@items
                 }
                 Column {
-                    PostCard(p, store.channel(p.channel), v?.blocked == true, open, onMedia) { suggestFor = p }
+                    PostCard(
+                        p = p,
+                        ch = store.channel(p.channel),
+                        blocked = v?.blocked == true,
+                        open = actions.openUrl,
+                        onMedia = actions.onMedia,
+                        openExternal = actions.openExternalTelegram,
+                    ) { suggestFor = p }
                     Hairline(Modifier.padding(start = 66.dp))
                 }
             }
@@ -195,7 +186,7 @@ fun ChannelFeedPage(onPlay: (String) -> Unit) {
     }
     if (manage) TGManageSheet(store, adult, onOpenTDLib = { manage = false; go("tg/tdlib") }, onDismiss = { manage = false }) { scope.launch { store.refresh(null, adult) } }
     suggestFor?.let { p -> TGSuggestSheet(store, p, onDismiss = { suggestFor = null }) }
-    botSheet?.let { link -> TGBotSheet(link = link, onDismiss = { botSheet = null }, onOpenUrl = openExternal, onPlay = onPlay) }
+    actionOverlays()
 }
 
 /** iOS folded row: 「已屏蔽 · 频道」 reason … 展开. */
@@ -357,7 +348,7 @@ private fun TGManageSheet(store: TGStore, adult: Boolean, onOpenTDLib: () -> Uni
 /** iOS TGBlockSheet 「加入屏蔽」: pick suggested words / domains, add a custom one, optionally for this channel only. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun TGSuggestSheet(store: TGStore, p: TGPost, onDismiss: () -> Unit) {
+internal fun TGSuggestSheet(store: TGStore, p: TGPost, onDismiss: () -> Unit) {
     val c = IdjThemeColors
     val sug = remember(p.id) { TGFilter.suggestions(p) }
     val picked = remember(p.id) { mutableStateListOf<Int>() }
@@ -419,24 +410,90 @@ private fun fmtDate(sec: Long): String {
     }
 }
 
-private val URL_RE = Regex("https?://[^\\s]+")
-/** iOS NSDataDetector links: tappable URLs in post text. */
-private fun linkify(t: String, accent: Color) = androidx.compose.ui.text.buildAnnotatedString {
-    var i = 0
-    for (m in URL_RE.findAll(t)) {
-        append(t.substring(i, m.range.first))
-        pushLink(androidx.compose.ui.text.LinkAnnotation.Url(m.value, androidx.compose.ui.text.TextLinkStyles(androidx.compose.ui.text.SpanStyle(color = accent)))); append(m.value); pop()
-        i = m.range.last + 1
+private val RAW_URL_RE = Regex(
+    "(?:https?://|tg://)[^\\s<>\"'，。！？；：、（）【】《》「」『』]+|" +
+        "(?<![A-Za-z0-9_/:.])(?:t\\.me|telegram\\.me|telegram\\.dog)/[^\\s<>\"'，。！？；：、（）【】《》「」『』]+",
+    RegexOption.IGNORE_CASE,
+)
+private val MENTION_RE = Regex("(?<![A-Za-z0-9_])@([A-Za-z0-9_]{4,32})(?![A-Za-z0-9_])")
+
+private data class TGLinkSpan(val start: Int, val end: Int, val url: String)
+
+private fun trimUrlTail(raw: String): String {
+    var end = raw.length
+    while (end > 0) {
+        val ch = raw[end - 1]
+        val unbalancedParen = ch == ')' && raw.substring(0, end).count { it == '(' } < raw.substring(0, end).count { it == ')' }
+        if (ch in ".,;:!?]}" || unbalancedParen) end-- else break
     }
-    append(t.substring(i))
+    return raw.substring(0, end)
+}
+
+/** Rich tappable links in post text (`post.textLinks`, raw URLs, and `@username` mentions) routed in-app via [onOpenUrl]. */
+internal fun linkify(post: TGPost, accent: Color, onOpenUrl: (String) -> Unit): AnnotatedString {
+    val t = post.text
+    if (t.isEmpty()) return AnnotatedString("")
+    val spans = ArrayList<TGLinkSpan>()
+    fun addIfDisjoint(start: Int, end: Int, url: String) {
+        if (start < 0 || end > t.length || start >= end || url.isBlank()) return
+        if (spans.any { start < it.end && end > it.start }) return
+        spans.add(TGLinkSpan(start, end, url))
+    }
+    for (tl in post.textLinks) {
+        val s = tl.offset.coerceIn(0, t.length)
+        val e = (tl.offset + tl.length).coerceIn(s, t.length)
+        addIfDisjoint(s, e, tl.url)
+    }
+    for (m in RAW_URL_RE.findAll(t)) {
+        val cleaned = trimUrlTail(m.value)
+        if (cleaned.isEmpty()) continue
+        val s = m.range.first
+        val e = s + cleaned.length
+        val target = if (cleaned.startsWith("http://", true) || cleaned.startsWith("https://", true) || cleaned.startsWith("tg://", true)) {
+            cleaned
+        } else {
+            "https://$cleaned"
+        }
+        addIfDisjoint(s, e, target)
+    }
+    for (m in MENTION_RE.findAll(t)) {
+        val name = m.groupValues[1]
+        if (name.lowercase() !in TGDeepLink.RESERVED_PATHS) {
+            addIfDisjoint(m.range.first, m.range.last + 1, "https://t.me/$name")
+        }
+    }
+    val styles = androidx.compose.ui.text.TextLinkStyles(androidx.compose.ui.text.SpanStyle(color = accent))
+    return androidx.compose.ui.text.buildAnnotatedString {
+        append(t)
+        for (sp in spans) {
+            addLink(
+                clickable = androidx.compose.ui.text.LinkAnnotation.Clickable(
+                    tag = sp.url,
+                    styles = styles,
+                    linkInteractionListener = { onOpenUrl(sp.url) },
+                ),
+                start = sp.start,
+                end = sp.end,
+            )
+        }
+    }
 }
 
 private fun clock(s: Int) = if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 
 /** iOS TGPostCard: avatar · name, text (8 lines + 全文), 朋友圈 media grid, link preview, buttons, footer. */
 @Composable
-internal fun PostCard(p: TGPost, ch: TGChannel?, blocked: Boolean, open: (String) -> Unit, onMedia: (TGPost, Int) -> Unit, onBlock: () -> Unit) {
+internal fun PostCard(
+    p: TGPost,
+    ch: TGChannel?,
+    blocked: Boolean,
+    open: (String) -> Unit,
+    onMedia: (TGPost, Int) -> Unit,
+    openExternal: (String) -> Unit = open,
+    onBlock: () -> Unit,
+) {
     val c = IdjThemeColors
+    val latestOpen by rememberUpdatedState(open)
     var expanded by rememberSaveable(p.id) { mutableStateOf(false) }
     val name = ch?.displayName ?: "@${p.channel}"
     val date = remember(p.date) { fmtDate(p.date) }
@@ -454,7 +511,7 @@ internal fun PostCard(p: TGPost, ch: TGChannel?, blocked: Boolean, open: (String
             }
             if (p.forwardedFrom.isNotEmpty()) Text("转发自 ${p.forwardedFrom}", color = c.secondary, fontSize = 12.sp)
             if (p.text.isNotEmpty()) {
-                val body = remember(p.text, c.accent) { linkify(p.text, c.accent) }
+                val body = remember(p.text, p.textLinks, c.accent) { linkify(p, c.accent) { u -> latestOpen(u) } }
                 val long = remember(p.text) { p.text.length > 260 || p.text.count { it == '\n' } > 7 }
                 Text(body, color = c.text, fontSize = 17.sp, lineHeight = 23.sp, maxLines = if (expanded) Int.MAX_VALUE else 8, overflow = TextOverflow.Ellipsis)
                 if (!expanded && long) Text("全文", color = c.accent, fontSize = 15.sp, modifier = Modifier.pressClick { expanded = true })
@@ -481,8 +538,10 @@ internal fun PostCard(p: TGPost, ch: TGChannel?, blocked: Boolean, open: (String
                     Icon(Icons.Outlined.Visibility, null, tint = c.secondary, modifier = Modifier.size(14.dp)); Spacer(Modifier.width(3.dp)); Text(p.views, color = c.secondary, fontSize = 12.sp)
                 }
                 Spacer(Modifier.weight(1f))
-                PostMenu(p, open, onBlock)
-                PlainIconButton(Icons.AutoMirrored.Filled.Send, "在 Telegram 中打开", tint = c.secondary, iconSize = 18.dp) { open(p.permalink) }
+                PostMenu(p, openExternal, onBlock)
+                PlainIconButton(Icons.AutoMirrored.Filled.Send, "在 Telegram 中打开", tint = c.secondary, iconSize = 18.dp) {
+                    openExternal(p.permalink)
+                }
             }
         }
     }
@@ -490,7 +549,7 @@ internal fun PostCard(p: TGPost, ch: TGChannel?, blocked: Boolean, open: (String
 
 /** iOS context menu of a post: 加入屏蔽… / 复制链接 / 复制文字 / 在 Telegram 中打开. */
 @Composable
-private fun PostMenu(p: TGPost, open: (String) -> Unit, onBlock: () -> Unit) {
+private fun PostMenu(p: TGPost, openExternal: (String) -> Unit, onBlock: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Box {
         PlainIconButton(Icons.Filled.MoreHoriz, "更多", tint = IdjThemeColors.secondary, iconSize = 20.dp) { menu = true }
@@ -500,7 +559,7 @@ private fun PostMenu(p: TGPost, open: (String) -> Unit, onBlock: () -> Unit) {
                 GlassMenuItem("加入屏蔽…", icon = Icons.Outlined.PanTool) { menu = false; onBlock() }
                 GlassMenuItem("复制链接", icon = Icons.Outlined.Link) { menu = false; clip.setText(AnnotatedString(p.permalink)) }
                 if (p.text.isNotEmpty()) GlassMenuItem("复制文字", icon = Icons.Outlined.ContentCopy) { menu = false; clip.setText(AnnotatedString(p.text)) }
-                GlassMenuItem("在 Telegram 中打开", icon = Icons.AutoMirrored.Filled.Send) { menu = false; open(p.permalink) }
+                GlassMenuItem("在 Telegram 中打开", icon = Icons.AutoMirrored.Filled.Send) { menu = false; openExternal(p.permalink) }
             }
         }
     }
@@ -530,11 +589,23 @@ private fun Cell(it: TGMedia, mod: Modifier, onClick: () -> Unit) {
         if (it.spoiler) ImageRequest.Builder(ctx).data(it.thumb).size(28, 28).transformations(SoftBlur(3)).memoryCacheKey("spoiler:${it.thumb}").build() else it.thumb
     }
     val isVideo = it.kind != TGMedia.Kind.photo
-    Box(mod.pressClick(0.98f, label = if (!isVideo) "图片" else if (it.video == null) "在 Telegram 中打开视频" else "播放视频", onClick = onClick)
-        .clip(RoundedCornerShape(8.dp)).background(IdjThemeColors.glass), contentAlignment = Alignment.Center) {
+    val tdReady = IdjApp.instance.tdlib.authState.isReady
+    val canPlayInApp = it.video != null || tdReady
+    val clickLabel = if (!isVideo) "图片" else if (!canPlayInApp) "在 Telegram 中打开视频" else "播放视频"
+    Box(
+        mod.pressClick(0.98f, label = clickLabel, onClick = onClick)
+            .clip(RoundedCornerShape(8.dp))
+            .background(IdjThemeColors.glass),
+        contentAlignment = Alignment.Center,
+    ) {
         AsyncImage(model, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         if (isVideo) {
-            Icon(if (it.video == null) Icons.AutoMirrored.Filled.Send else Icons.Filled.PlayCircle, null, tint = Color.White.copy(0.9f), modifier = Modifier.size(44.dp))
+            Icon(
+                if (!canPlayInApp) Icons.AutoMirrored.Filled.Send else Icons.Filled.PlayCircle,
+                null,
+                tint = Color.White.copy(0.9f),
+                modifier = Modifier.size(44.dp),
+            )
             if (it.duration > 0) Text(clock(it.duration), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(CircleShape).background(Color.Black.copy(0.55f)).padding(horizontal = 5.dp, vertical = 2.dp))
         }

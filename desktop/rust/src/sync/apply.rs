@@ -12,6 +12,7 @@ use super::view::{
 };
 use crate::library::LibraryStore;
 use crate::models::{AppSettings, HomeFolderConfig, MacCmsSite, PluginSubscription};
+use crate::telegram::models::TgChannel;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -161,6 +162,7 @@ fn remove_item(store: &mut LibraryStore, collection: &str, id: &str) {
         "pluginSubscriptions" => state.subscriptions.retain(|s| s.url != id),
         "homeFolders" => state.settings.home_folders.retain(|f| f.id != id),
         "pluginBundles" => remove_plugin(store, id),
+        "tgChannels" => state.tg_channels.retain(|c| !c.username.eq_ignore_ascii_case(id)),
         _ => {}
     }
 }
@@ -180,6 +182,7 @@ fn upsert_item(
             f.id == id
         }),
         "pluginBundles" => return upsert_plugin(store, id, fields, current),
+        "tgChannels" => upsert_tg_channel(&mut state.tg_channels, id, fields),
         _ => return false,
     }
     true
@@ -239,5 +242,29 @@ fn home_folder(id: &str, f: &Fields) -> HomeFolderConfig {
             .map(|k| strip_home_prefix(&k))
             .filter(|k| !k.is_empty()),
         locked: flag(f, "locked", false),
+    }
+}
+
+fn upsert_tg_channel(list: &mut Vec<TgChannel>, id: &str, f: &Fields) {
+    let username = text(f, "username")
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| id.to_string());
+    let title = text(f, "title").unwrap_or_default();
+    let is_adult = flag(f, "isAdult", false);
+    let ad_block = flag(f, "adBlock", true);
+    match list.iter_mut().find(|c| c.username.eq_ignore_ascii_case(id)) {
+        Some(ch) => {
+            ch.username = username;
+            ch.title = title;
+            ch.is_adult = is_adult;
+            ch.ad_block = ad_block;
+        }
+        None => {
+            let mut ch = TgChannel::new(username);
+            ch.title = title;
+            ch.is_adult = is_adult;
+            ch.ad_block = ad_block;
+            list.push(ch);
+        }
     }
 }

@@ -119,6 +119,15 @@ struct TDChannelInfo: Hashable {
     var hasSensitiveContent = false
 }
 
+/// Information about a Telegram invite link (`checkChatInviteLink`).
+struct TDInviteInfo: Hashable {
+    var chatId: Int64
+    var title: String
+    var memberCount: Int
+    var isChannel: Bool
+    var createsJoinRequest = false
+}
+
 enum TDError: LocalizedError, Equatable {
     case notLoggedIn
     case restricted(String, String)      // channel, reason
@@ -158,6 +167,19 @@ protocol TDEngine: TDFileStreamSource {
     /// `getOption can_ignore_sensitive_content_restrictions` / `ignore_sensitive_content_restrictions`.
     func sensitiveContent() async -> (canChange: Bool, enabled: Bool)
     func setSensitiveContent(_ on: Bool) async throws
+    /// Checks a `t.me/+...` or `t.me/joinchat/...` invite link without joining.
+    func checkInvite(_ link: String) async throws -> TDInviteInfo
+    /// Joins a chat via invite link.
+    func joinInvite(_ link: String) async throws -> TDChat
+    /// Fetches a single message (or its containing album) by server message ID.
+    func post(chat: Int64, channel: String, msgId: Int) async throws -> TGPost?
+}
+
+extension TDEngine {
+    func post(chat: Int64, channel: String, msgId: Int) async throws -> TGPost? {
+        try await history(chat: chat, channel: channel, from: TDMsgId.td(msgId + 1), limit: 15)
+            .first { $0.msgId == msgId }
+    }
 }
 
 enum TDEngineFactory {
@@ -225,6 +247,9 @@ final class TDLibService: ObservableObject {
         else if TDCredentials.load() == nil { state = .needsCredentials }
         else { state = .idle }
         if available, Self.hasLocalSession(self.baseDir), TDCredentials.load()?.isValid == true { state = .starting }
+        #if DEBUG
+        if baseDir == nil, TDMockEngine.environmentMode == .ready, available { state = .starting }
+        #endif
     }
 
     var credentials: TDCredentials? { TDCredentials.load() }
@@ -376,6 +401,25 @@ final class TDLibService: ObservableObject {
         else { posts = try await e.history(chat: info.chatId, channel: username, from: from, limit: 30) }
         if posts.isEmpty, before == nil, !info.restriction.isEmpty { throw TDError.restricted(username, info.restriction) }
         return (info, posts, posts.isEmpty ? nil : posts.map(\.msgId).min())
+    }
+
+    /// Resolves a single channel post via TDLib (used to upgrade >20MB web-cached videos to `tdfile://` on tap).
+    func resolvePost(channel: String, msgId: Int) async throws -> TGPost? {
+        if state.isStarting { _ = await waitUntilSettled() }
+        let info = try await self.channel(channel)
+        return try await ready().post(chat: info.chatId, channel: channel, msgId: msgId)
+    }
+
+    func checkInvite(_ link: String) async throws -> TDInviteInfo {
+        if state.isStarting { _ = await waitUntilSettled() }
+        return try await ready().checkInvite(link)
+    }
+
+    func joinInvite(_ link: String) async throws -> TDChat {
+        if state.isStarting { _ = await waitUntilSettled() }
+        let chat = try await ready().joinInvite(link)
+        await loadChats()
+        return chat
     }
 
     /// Only called from an explicit user tap on a bot deep link.

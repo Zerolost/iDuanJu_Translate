@@ -151,15 +151,16 @@ fun RootScreen(initialRoute: String? = null) {
     val route = back?.destination?.route ?: "home"
     val activeTab = tabRoutes.indexOf(route).takeIf { it >= 0 } ?: tab.coerceIn(0, (tabRoutes.size - 1).coerceAtLeast(0))
     LaunchedEffect(activeTab) { tab = activeTab }
-    LaunchedEffect(showTVBoxTab, showMusicTab, showNovelTab, route) {
-        if ((!showMusicTab && route == "music") || (!showNovelTab && route == "novel") || (!showTVBoxTab && route == "tvbox")) {
+    LaunchedEffect(showTVBoxTab, showMusicTab, showNovelTab) {
+        val cur = nav.currentBackStackEntry?.destination?.route
+        if ((!showMusicTab && cur == "music") || (!showNovelTab && cur == "novel") || (!showTVBoxTab && cur == "tvbox")) {
             nav.navigate("home") {
                 popUpTo(nav.graph.id) { inclusive = true }
                 launchSingleTop = true
             }
         }
     }
-    val atRoot = route in RootRoutes
+    val atRoot = route in tabRoutes
     val cfg = androidx.compose.ui.platform.LocalConfiguration.current
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -206,7 +207,7 @@ fun RootScreen(initialRoute: String? = null) {
             val cur = nav.currentBackStackEntry?.destination?.route
             if (target == "home") {
                 goHome()
-            } else if (cur != target) {
+            } else if (cur != target && !nav.popBackStack(target, inclusive = false)) {
                 if (cur == "search" || cur?.startsWith("actorSearch/") == true) nav.popBackStack()
                 nav.navigate(target) {
                     popUpTo(nav.graph.startDestinationId) { saveState = true }
@@ -219,7 +220,10 @@ fun RootScreen(initialRoute: String? = null) {
 
         // "home/<source>" (我的 → Telegram 频道 / 漫画) switches to the 首页 tab and shows that source page.
         val navigate: (String) -> Unit = { r ->
-            if (r == "home/music") {
+            val targetTabIdx = tabRoutes.indexOf(r)
+            if (targetTabIdx >= 0) {
+                onSelectTab(targetTabIdx)
+            } else if (r == "home/music") {
                 val musicIdx = tabRoutes.indexOf("music")
                 if (musicIdx >= 0) onSelectTab(musicIdx) else nav.navigate("music")
             } else if (r.startsWith("home/")) {
@@ -409,13 +413,28 @@ fun RootScreen(initialRoute: String? = null) {
                                 onPlay = { sid -> nav.navigate(Routes.player(sid, 1)) },
                             )
                         }
+                        composable(
+                            "tg/preview/{username}?msgId={msgId}",
+                            arguments = listOf(
+                                navArgument("username") { type = NavType.StringType },
+                                navArgument("msgId") { type = NavType.IntType; defaultValue = 0 },
+                            ),
+                        ) { e ->
+                            val args = requireNotNull(e.arguments)
+                            app.iduanju.tg.TGChannelPreviewScreen(
+                                username = android.net.Uri.decode(args.getString("username").orEmpty()),
+                                focusMsgId = args.getInt("msgId"),
+                                onBack = { nav.popBackStack() },
+                                onPlay = { sid -> nav.navigate(Routes.player(sid, 1)) },
+                            )
+                        }
                         composable("webdav") { app.iduanju.ui.profile.WebDAVSyncScreen(onBack = { nav.popBackStack() }) }
                         composable("hongguo-login") { app.iduanju.ui.profile.HongguoLoginScreen(onBack = { nav.popBackStack() }) }
                         composable("sources") { app.iduanju.ui.profile.SourcesScreen(onBack = { nav.popBackStack() }) }
                         composable("plugins") { app.iduanju.ui.profile.PluginsScreen(onBack = { nav.popBackStack() }) }
                         composable("content-filter") { app.iduanju.ui.profile.ContentFilterScreen(onBack = { nav.popBackStack() }) }
-                        composable("novel") { app.iduanju.novel.NovelScreen(onBack = { nav.popBackStack() }, embedded = true, isRootTab = true, onFullScreenChange = { novelImmersive = it }) }
-                        composable("music") { app.iduanju.music.MusicHomePage(isRootTab = true, onBack = { nav.popBackStack() }) }
+                        composable("novel") { app.iduanju.novel.NovelScreen(onBack = { nav.popBackStack() }, embedded = showNovelTab, isRootTab = showNovelTab, onFullScreenChange = { novelImmersive = it }) }
+                        composable("music") { app.iduanju.music.MusicHomePage(isRootTab = showMusicTab, onBack = { nav.popBackStack() }) }
                         composable("music/daily") { app.iduanju.music.MusicDailyRecScreen(onBack = { nav.popBackStack() }) }
                         composable("music/settings") { app.iduanju.music.MusicSettingsScreen(onBack = { nav.popBackStack() }) }
                         composable(

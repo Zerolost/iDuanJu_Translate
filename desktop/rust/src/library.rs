@@ -11,6 +11,7 @@ use crate::sync::music::{
     portable_track_id, track_from_portable,
 };
 use crate::sync::view::write_portable;
+use crate::telegram::models::{TgChannel, TgRule};
 use base64::{
     engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64_URL},
     Engine as _,
@@ -29,7 +30,19 @@ use std::path::{Path, PathBuf};
 const IDJB_HEADER: &[u8; 5] = b"IDJB\x01";
 const MAX_BACKUP_DECOMPRESSED_BYTES: usize = 128 * 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+fn default_tg_filter_mode() -> String {
+    "fold".to_string()
+}
+
+fn default_tg_heuristics() -> bool {
+    true
+}
+
+fn default_tg_base_url() -> String {
+    "https://t.me".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedState {
     #[serde(default)]
@@ -54,7 +67,40 @@ pub struct PersistedState {
     #[serde(default)]
     pub novel_shelf: Vec<NovelShelfEntry>,
     #[serde(default)]
+    pub tg_channels: Vec<TgChannel>,
+    #[serde(default)]
+    pub tg_rules: Vec<TgRule>,
+    #[serde(default = "default_tg_filter_mode")]
+    pub tg_filter_mode: String,
+    #[serde(default = "default_tg_heuristics")]
+    pub tg_heuristics: bool,
+    #[serde(default = "default_tg_base_url")]
+    pub tg_base_url: String,
+    #[serde(default)]
     pub settings: AppSettings,
+}
+
+impl Default for PersistedState {
+    fn default() -> Self {
+        Self {
+            plugins: Vec::new(),
+            subscriptions: Vec::new(),
+            music_plugins: Vec::new(),
+            maccms_sites: Vec::new(),
+            live_sources: Vec::new(),
+            history: Vec::new(),
+            favorites: Vec::new(),
+            music_favorites: Vec::new(),
+            account_profiles: HashMap::new(),
+            novel_shelf: Vec::new(),
+            tg_channels: Vec::new(),
+            tg_rules: Vec::new(),
+            tg_filter_mode: default_tg_filter_mode(),
+            tg_heuristics: default_tg_heuristics(),
+            tg_base_url: default_tg_base_url(),
+            settings: AppSettings::default(),
+        }
+    }
 }
 
 pub struct LibraryStore {
@@ -113,7 +159,22 @@ impl LibraryStore {
         if self.dedup_live_sources() {
             changed = true;
         }
+        if self.dedup_tg_channels() {
+            changed = true;
+        }
         changed
+    }
+
+    pub fn dedup_tg_channels(&mut self) -> bool {
+        if self.state.tg_channels.len() <= 1 {
+            return false;
+        }
+        let before = self.state.tg_channels.len();
+        let mut seen = HashSet::new();
+        self.state
+            .tg_channels
+            .retain(|c| seen.insert(c.username.to_ascii_lowercase()));
+        self.state.tg_channels.len() != before
     }
 
     /// Deduplicates `maccms_sites` sharing the same normalized API URL (preferring mobile MD5 key
@@ -1143,7 +1204,8 @@ impl LibraryStore {
             "favorites": merged_favs,
             "cmsSites": applied.get("cmsSites").copied().unwrap_or(0),
             "musicPlugins": merged_music,
-            "novelShelf": merged_novels
+            "novelShelf": merged_novels,
+            "tgChannels": applied.get("tgChannels").copied().unwrap_or(0)
         });
         Ok((summary, merged_config))
     }

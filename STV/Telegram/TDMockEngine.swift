@@ -17,7 +17,10 @@ final class TDMockEngine: TDEngine, @unchecked Sendable {
     private var sensitiveOn = false
     /// Channels that report a restriction until sensitive content is enabled.
     var restrictedUsernames: Set<String> = ["restrictedsample"]
-
+    /// Optional custom posts per lowercased channel username for unit tests.
+    var customPosts: [String: [TGPost]] = [:]
+    var mockInviteInfo = TDInviteInfo(chatId: 0, title: "测试邀请频道", memberCount: 512, isChannel: true)
+    private(set) var joinedInvites: [String] = []
     init(mode: Mode) { self.mode = mode }
 
     static var environmentMode: Mode? { ProcessInfo.processInfo.environment["STV_TD_MOCK"].flatMap(Mode.init(rawValue:)) }
@@ -86,15 +89,16 @@ final class TDMockEngine: TDEngine, @unchecked Sendable {
     func history(chat: Int64, channel: String, from: Int64, limit: Int) async throws -> [TGPost] {
         if restrictedUsernames.contains(channel.lowercased()) && !sensitiveOn { return [] }   // TDLib hides restricted content
         let before = from == 0 ? Int.max : TDMsgId.server(from)
-        return Array(Self.all(channel).filter { $0.msgId < before }.prefix(limit))
+        let source = customPosts[channel.lowercased()] ?? Self.all(channel)
+        return Array(source.filter { $0.msgId < before }.prefix(limit))
     }
 
     func search(chat: Int64, channel: String, query: String, from: Int64, limit: Int) async throws -> [TGPost] {
         if restrictedUsernames.contains(channel.lowercased()) && !sensitiveOn { return [] }
         let before = from == 0 ? Int.max : TDMsgId.server(from)
-        return Array(Self.all(channel).filter { $0.msgId < before && $0.text.localizedCaseInsensitiveContains(query) }.prefix(limit))
+        let source = customPosts[channel.lowercased()] ?? Self.all(channel)
+        return Array(source.filter { $0.msgId < before && $0.text.localizedCaseInsensitiveContains(query) }.prefix(limit))
     }
-
     func startBot(username: String, payload: String, timeout: TimeInterval) async throws -> [TGPost] { [] }
 
     func download(fileId: Int32) async throws -> URL {
@@ -114,6 +118,13 @@ final class TDMockEngine: TDEngine, @unchecked Sendable {
     func setSensitiveContent(_ on: Bool) async throws {
         guard sensitiveAllowed else { throw ProviderError.unsupported("400 Option can't be set") }
         sensitiveOn = on
+    }
+
+    func checkInvite(_ link: String) async throws -> TDInviteInfo { mockInviteInfo }
+    func joinInvite(_ link: String) async throws -> TDChat {
+        joinedInvites.append(link)
+        let cid = mockInviteInfo.chatId != 0 ? mockInviteInfo.chatId : -100_999
+        return TDChat(id: cid, title: mockInviteInfo.title, isChannel: mockInviteInfo.isChannel, unread: 0)
     }
 }
 #endif

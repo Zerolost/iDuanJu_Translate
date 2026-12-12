@@ -75,15 +75,11 @@ struct ChannelFeedView: View {
     @ObservedObject private var feed = TGFeedModel.shared
     @ObservedObject private var gate = SourceGate.shared
     @State private var only: String?
-    @State private var viewer: ViewerPayload?
-    @State private var blockTarget: TGPost?
-    @State private var botTarget: TGBotLink?
-    @State private var toast: String?
     @State private var addText = ""
-    @State private var actions = TGActions()
+    @StateObject private var coordinator = TGActionCoordinator()
     @Environment(\.openURL) private var openURL
 
-    struct ViewerPayload: Identifiable { let id = UUID(); let urls: [String]; let index: Int }
+    typealias ViewerPayload = TGActionCoordinator.ViewerPayload
 
     var body: some View {
         let entries = feed.entries(only)
@@ -99,7 +95,7 @@ struct ChannelFeedView: View {
                     else { DSEmptyState("还没有内容", systemImage: "paperplane", message: "下拉刷新，或点右上角 ↻").padding(.top, 20) }
                 }
                 ForEach(entries) { e in
-                    TGPostCard(post: e.post, channel: store.channel(e.post.channel), verdict: e.verdict, actions: actions)
+                    TGPostCard(post: e.post, channel: store.channel(e.post.channel), verdict: e.verdict, actions: coordinator.actions)
                         .padding(.horizontal, e.verdict.blocked ? 16 : 0).padding(.vertical, e.verdict.blocked ? 4 : 0)
                     Hairline().padding(.leading, 66)
                 }
@@ -115,45 +111,15 @@ struct ChannelFeedView: View {
         .scrollIndicators(.hidden)
         .refreshable { await store.refresh(only) }
         Group {
-            if embedded { list.dsToast($toast, bottom: 16).homePageInset() }
-            else { list.dsToast($toast).dsNavigation("频道") { tools } }
+            if embedded { list.tgActionHost(coordinator, toastBottom: 16).homePageInset() }
+            else { list.tgActionHost(coordinator).dsNavigation("频道") { tools } }
         }
-        .onAppear { wire() }
         .task {
             while !store.cacheLoaded, !Task.isCancelled { try? await Task.sleep(nanoseconds: 40_000_000) }
             if store.visibleChannels.allSatisfy({ (store.posts[$0.id] ?? []).isEmpty }) { await store.refresh() }
         }
-        .fullScreenCover(item: $viewer) { v in
-            ImageViewer(items: v.urls.map { .init(url: $0) }, index: v.index, onSave: { try await TGDownloads.savePhoto($0.url) })
-        }
-        .sheet(item: $blockTarget) { p in TGBlockSheet(post: p) }
-        .sheet(item: Binding(get: { botTarget.map { BotBox(link: $0) } }, set: { botTarget = $0?.link })) { b in TGBotSheet(link: b.link) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tg.feed")
-    }
-
-    private struct BotBox: Identifiable { let link: TGBotLink; var id: String { link.bot + link.payload } }
-
-    private func wire() {
-        actions.openImages = { p, i in
-            let photos = p.media.enumerated().filter { $0.element.kind == .photo }
-            let urls = photos.map(\.element.thumb)
-            viewer = ViewerPayload(urls: urls, index: photos.firstIndex { $0.offset == i } ?? 0)
-        }
-        actions.playVideo = { p, i in
-            guard let s = TGVideoProvider.series(p, media: i, channel: store.channel(p.channel)) else {
-                toast = "视频过大，网页预览不提供直链，请在 Telegram 中打开"
-                if let u = URL(string: p.media[i].link.isEmpty ? p.permalink : p.media[i].link) { openURL(u) }
-                return
-            }
-            Router.push(.play(s, 0))
-        }
-        actions.download = { p, i in
-            if TGDownloads.shared.enqueue(post: p, media: i, channel: store.channel(p.channel)) != nil { toast = "已加入下载队列" }
-            else { toast = "这条媒体没有可下载的直链" }
-        }
-        actions.block = { blockTarget = $0 }
-        actions.bot = { botTarget = $0 }
     }
 
     private var toolbarRow: some View {
@@ -238,7 +204,7 @@ struct ChannelFeedView: View {
             HStack(spacing: 10) {
                 DSTextField("频道用户名 / 链接", text: $addText, icon: "at", id: "tg.empty.field").textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button {
-                    if store.add(addText) != nil { addText = ""; Task { await store.refresh() } } else { toast = "无效的频道名" }
+                    if store.add(addText) != nil { addText = ""; Task { await store.refresh() } } else { coordinator.toast = "无效的频道名" }
                 } label: { PillButtonLabel(title: "订阅", height: 46) }
                     .buttonStyle(PressScale()).accessibilityIdentifier("tg.empty.add")
             }

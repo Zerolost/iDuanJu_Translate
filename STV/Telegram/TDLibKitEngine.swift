@@ -205,6 +205,59 @@ final class TDLibKitEngine: TDEngine, @unchecked Sendable {
         _ = try await c().setOption(name: "ignore_sensitive_content_restrictions", value: .optionValueBoolean(OptionValueBoolean(value: on)))
     }
 
+    func checkInvite(_ link: String) async throws -> TDInviteInfo {
+        let info = try await c().checkChatInviteLink(inviteLink: link)
+        let isChannel: Bool
+        if case .inviteLinkChatTypeChannel = info.type { isChannel = true } else { isChannel = false }
+        return TDInviteInfo(
+            chatId: info.chatId,
+            title: info.title,
+            memberCount: info.memberCount,
+            isChannel: isChannel,
+            createsJoinRequest: info.createsJoinRequest
+        )
+    }
+
+    func joinInvite(_ link: String) async throws -> TDChat {
+        let cl = try c()
+        let result = try await cl.joinChatByInviteLink(inviteLink: link)
+        switch result {
+        case .chatJoinResultSuccess(let s):
+            if let chat = try? await cl.getChat(chatId: s.chatId) {
+                var isChannel = false
+                if case .chatTypeSupergroup(let sg) = chat.type { isChannel = sg.isChannel }
+                _ = try? await cl.openChat(chatId: chat.id)
+                return TDChat(id: chat.id, title: chat.title, isChannel: isChannel, unread: chat.unreadCount)
+            }
+            return TDChat(id: s.chatId, title: "频道", isChannel: true, unread: 0)
+        case .chatJoinResultRequestSent:
+            throw ProviderError.unsupported("已发送加入申请，请等待管理员批准")
+        case .chatJoinResultGuardBotApprovalRequired:
+            throw ProviderError.unsupported("该群组需要通过验证机器人审核，请在 Telegram 官方客户端完成加入")
+        case .chatJoinResultDeclined:
+            throw ProviderError.unsupported("加入请求被拒绝")
+        }
+    }
+
+    func post(chat: Int64, channel: String, msgId: Int) async throws -> TGPost? {
+        let cl = try c()
+        let tdId = TDMsgId.td(msgId)
+        if let m = try? await cl.getMessage(chatId: chat, messageId: tdId) {
+            if m.mediaAlbumId.rawValue != 0,
+               let neighbors = try? await cl.getChatHistory(chatId: chat, fromMessageId: m.id, limit: 20, offset: -10, onlyLocal: false).messages {
+                var byId: [Int64: Message] = [m.id: m]
+                for n in neighbors where n.mediaAlbumId.rawValue == m.mediaAlbumId.rawValue { byId[n.id] = n }
+                let built = Self.posts(Array(byId.values), channel: channel)
+                return built.first { $0.msgId == msgId } ?? built.first
+            }
+            return Self.posts([m], channel: channel).first
+        }
+        if let found = try? await history(chat: chat, channel: channel, from: TDMsgId.td(msgId + 1), limit: 15).first(where: { $0.msgId == msgId }) {
+            return found
+        }
+        return try await history(chat: chat, channel: channel, from: 0, limit: 20).first { $0.msgId == msgId }
+    }
+
     // MARK: Message → feed post
 
     /// TDLib messages → feed posts in the same model as the web preview. Albums (same media_album_id) become
@@ -243,13 +296,22 @@ final class TDLibKitEngine: TDEngine, @unchecked Sendable {
                                                                                     size: Int(a.animation.animation.size)).string, duration: a.animation.duration, link: link)]
             case .messageDocument(let d):
                 caption = d.caption
-                p.text = "📎 " + d.document.fileName
+                let mapped = mapDocument(
+                    fileName: d.document.fileName,
+                    mimeType: d.document.mimeType,
+                    fileId: d.document.document.id,
+                    size: d.document.document.size,
+                    expectedSize: d.document.document.expectedSize,
+                    thumbFileId: d.document.thumbnail?.file.id,
+                    link: link
+                )
+                p.media = mapped.media
+                p.text = mapped.fallbackText
             default:
                 p.text = "[暂不支持的消息类型，可在 Telegram 中查看]"
             }
             if let caption {
-                p.text = p.text.isEmpty ? caption.text : p.text + "\n" + caption.text
-                p.links = urls(caption)
+                applyFormattedCaption(caption, into: &p)
             }
             if case .replyMarkupInlineKeyboard(let k)? = m.replyMarkup {
                 for row in k.rows { for b in row {
@@ -259,7 +321,10 @@ final class TDLibKitEngine: TDEngine, @unchecked Sendable {
             // Album: fold into the first (newest) post of the group.
             if m.mediaAlbumId.rawValue != 0, let i = albumIndex[m.mediaAlbumId.rawValue] {
                 out[i].media = p.media + out[i].media
-                if out[i].text.isEmpty { out[i].text = p.text }
+                if out[i].text.isEmpty && !p.text.isEmpty {
+                    out[i].text = p.text
+                    out[i].textLinks = p.textLinks
+                }
                 out[i].links += p.links; out[i].buttons += p.buttons
                 out[i].msgId = min(out[i].msgId, p.msgId)
                 continue
@@ -268,6 +333,73 @@ final class TDLibKitEngine: TDEngine, @unchecked Sendable {
             out.append(p)
         }
         return out
+    }
+
+    private static let videoExtensions = [".mp4", ".mkv", ".mov", ".m4v", ".webm", ".ts", ".avi", ".flv"]
+    private static let imageExtensions = [".jpg", ".jpeg", ".png", ".webp"]
+
+    static func mapDocument(
+        fileName: String,
+        mimeType: String,
+        fileId: Int,
+        size: Int64,
+        expectedSize: Int64,
+        thumbFileId: Int?,
+        link: String
+    ) -> (media: [TGMedia], fallbackText: String) {
+        let mimeLow = mimeType.lowercased()
+        let nameLow = fileName.lowercased()
+        if mimeLow.hasPrefix("video/") || videoExtensions.contains(where: { nameLow.hasSuffix($0) }) {
+            let thumb = thumbFileId.map { "tdfile://\($0)" } ?? ""
+            let effectiveMime = mimeLow.hasPrefix("video/") ? mimeType : "video/mp4"
+            let bytes = Int(size > 0 ? size : expectedSize)
+            let ref = TDFileRef(id: Int32(fileId), mime: effectiveMime, streaming: true, size: bytes).string
+            return ([TGMedia(kind: .video, thumb: thumb, video: ref, link: link)], "")
+        }
+        if mimeLow.hasPrefix("image/") || imageExtensions.contains(where: { nameLow.hasSuffix($0) }) {
+            return ([TGMedia(kind: .photo, thumb: "tdfile://\(fileId)", link: link)], "")
+        }
+        return ([], "📎 " + fileName)
+    }
+
+    static func applyFormattedCaption(_ caption: FormattedText, into post: inout TGPost) {
+        let shift: Int
+        if caption.text.isEmpty {
+            shift = (post.text as NSString).length
+        } else if post.text.isEmpty {
+            shift = 0
+            post.text = caption.text
+        } else {
+            let prefix = post.text + "\n"
+            shift = (prefix as NSString).length
+            post.text = prefix + caption.text
+        }
+        post.links = urls(caption)
+        post.textLinks = extractTextLinks(caption, offsetShift: shift)
+    }
+
+    static func extractTextLinks(_ t: FormattedText, offsetShift: Int = 0) -> [TGTextLink] {
+        let ns = t.text as NSString
+        return t.entities.compactMap { e -> TGTextLink? in
+            guard e.offset >= 0, e.length > 0, e.offset + e.length <= ns.length else { return nil }
+            switch e.type {
+            case .textEntityTypeTextUrl(let u):
+                guard !u.url.isEmpty else { return nil }
+                return TGTextLink(offset: e.offset + offsetShift, length: e.length, url: u.url)
+            case .textEntityTypeUrl:
+                let s = ns.substring(with: NSRange(location: e.offset, length: e.length))
+                let low = s.lowercased()
+                let url = (low.hasPrefix("http://") || low.hasPrefix("https://") || low.hasPrefix("tg://")) ? s : "https://" + s
+                return TGTextLink(offset: e.offset + offsetShift, length: e.length, url: url)
+            case .textEntityTypeMention:
+                let raw = ns.substring(with: NSRange(location: e.offset, length: e.length))
+                let name = raw.hasPrefix("@") ? String(raw.dropFirst()) : raw
+                guard !name.isEmpty else { return nil }
+                return TGTextLink(offset: e.offset + offsetShift, length: e.length, url: "https://t.me/\(name)")
+            default:
+                return nil
+            }
+        }
     }
 
     static func urls(_ t: FormattedText) -> [String] {
@@ -284,5 +416,30 @@ final class TDLibKitEngine: TDEngine, @unchecked Sendable {
             }
         }
     }
+
+    #if DEBUG
+    enum TestEntitySpec {
+        case textUrl(String)
+        case url
+        case mention
+    }
+
+    static func applyTestCaption(
+        captionText: String,
+        entities: [(offset: Int, length: Int, spec: TestEntitySpec)],
+        into post: inout TGPost
+    ) {
+        let tdEntities = entities.map { item -> TextEntity in
+            let kind: TextEntityType
+            switch item.spec {
+            case .textUrl(let u): kind = .textEntityTypeTextUrl(TextEntityTypeTextUrl(url: u))
+            case .url: kind = .textEntityTypeUrl
+            case .mention: kind = .textEntityTypeMention
+            }
+            return TextEntity(length: item.length, offset: item.offset, type: kind)
+        }
+        applyFormattedCaption(FormattedText(entities: tdEntities, text: captionText), into: &post)
+    }
+    #endif
 }
 #endif

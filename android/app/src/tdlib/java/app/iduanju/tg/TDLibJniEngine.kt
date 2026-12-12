@@ -199,6 +199,15 @@ class TDLibJniEngine : TDEngine {
             val again = runCatching { send(TdApi.GetChatHistory(chatId, fromMessageId, 0, limit, false)) }.getOrNull()
             if (again != null && (again.messages?.size ?: 0) > (r.messages?.size ?: 0)) r = again
         }
+        if (fromMessageId != 0L && r.messages.isNullOrEmpty() && !channel.startsWith("td")) {
+            val targetServerId = (TDMsgId.server(fromMessageId) - 1).coerceAtLeast(1)
+            val seeded = runCatching { send(TdApi.GetMessageLinkInfo("https://t.me/$channel/$targetServerId")) }.getOrNull()?.message
+            if (seeded != null) {
+                val around = runCatching { send(TdApi.GetChatHistory(chatId, seeded.id, -2, limit, false)) }.getOrNull()
+                val merged = (listOf(seeded) + around?.messages?.toList().orEmpty()).distinctBy { it.id }
+                return messagesToPosts(merged, channel)
+            }
+        }
         return messagesToPosts(r.messages?.toList().orEmpty(), channel)
     }
 
@@ -281,6 +290,51 @@ class TDLibJniEngine : TDEngine {
         send(TdApi.SetOption("ignore_sensitive_content_restrictions", TdApi.OptionValueBoolean(enabled)))
     }
 
+    override suspend fun checkInvite(inviteLink: String): TDInviteInfo {
+        val info = send(TdApi.CheckChatInviteLink(inviteLink))
+        return TDInviteInfo(
+            chatId = info.chatId,
+            title = info.title.orEmpty(),
+            memberCount = info.memberCount,
+            isChannel = info.type is TdApi.InviteLinkChatTypeChannel,
+        )
+    }
+
+    override suspend fun joinInvite(inviteLink: String): TDChat {
+        return when (val res = send(TdApi.JoinChatByInviteLink(inviteLink))) {
+            is TdApi.ChatJoinResultSuccess -> {
+                val chat = runCatching { send(TdApi.GetChat(res.chatId)) }.getOrNull()
+                val isChannel = (chat?.type as? TdApi.ChatTypeSupergroup)?.isChannel == true
+                TDChat(
+                    id = res.chatId,
+                    title = chat?.title.orEmpty(),
+                    isChannel = isChannel,
+                    unread = chat?.unreadCount ?: 0,
+                )
+            }
+            is TdApi.ChatJoinResultRequestSent -> throw IllegalStateException("已发送加入申请，请等待管理员审批")
+            is TdApi.ChatJoinResultGuardBotApprovalRequired -> throw IllegalStateException("该群组需要机器人验证，请在 Telegram 客户端完成验证")
+            is TdApi.ChatJoinResultDeclined -> throw IllegalStateException("加入请求被拒绝")
+            else -> throw IllegalStateException("加入失败")
+        }
+    }
+
+    override suspend fun getPost(chatId: Long, channel: String, msgId: Int): TGPost? {
+        val linkInfo = runCatching { send(TdApi.GetMessageLinkInfo("https://t.me/$channel/$msgId")) }.getOrNull()
+        val seedMsg = linkInfo?.message ?: if (chatId != 0L) {
+            runCatching { send(TdApi.GetMessage(chatId, TDMsgId.td(msgId))) }.getOrNull()
+        } else null
+        if (seedMsg == null) return null
+        val effectiveChatId = if (linkInfo != null && linkInfo.chatId != 0L) linkInfo.chatId else chatId
+        if (seedMsg.mediaAlbumId != 0L && effectiveChatId != 0L) {
+            val around = runCatching { send(TdApi.GetChatHistory(effectiveChatId, seedMsg.id, -10, 20, false)) }.getOrNull()
+            val albumMsgs = (listOf(seedMsg) + around?.messages?.toList().orEmpty())
+                .filter { it.mediaAlbumId == seedMsg.mediaAlbumId }
+                .distinctBy { it.id }
+            return messagesToPosts(albumMsgs, channel).firstOrNull()
+        }
+        return messagesToPosts(listOf(seedMsg), channel).firstOrNull()
+    }
     companion object {
         fun messagesToPosts(messages: List<TdApi.Message>, channel: String): List<TGPost> {
             val out = ArrayList<TGPost>()
@@ -372,8 +426,29 @@ class TDLibJniEngine : TDEngine {
                     }
                     is TdApi.MessageDocument -> {
                         caption = content.caption
-                        val name = content.document?.fileName.orEmpty()
-                        p.text = if (name.isNotEmpty()) "📎 $name" else "📎 文件"
+                        val doc = content.document
+                        val file = doc?.document
+                        val name = doc?.fileName.orEmpty()
+                        val rawMime = doc?.mimeType.orEmpty()
+                        val lowerName = name.lowercase(java.util.Locale.ROOT)
+                        val lowerMime = rawMime.lowercase(java.util.Locale.ROOT)
+                        val isVideo = lowerMime.startsWith("video/") || VIDEO_EXTS.any { lowerName.endsWith(it) }
+                        val isImage = !isVideo && (lowerMime.startsWith("image/") || IMAGE_EXTS.any { lowerName.endsWith(it) })
+                        if (file != null && isVideo) {
+                            val thumb = doc.thumbnail?.file?.id?.let { "${TDFileRef.SCHEME}://$it" }.orEmpty()
+                            val size = if (file.size > 0L) file.size else file.expectedSize
+                            val mime = if (lowerMime.startsWith("video/")) rawMime else inferVideoMime(lowerName)
+                            val ref = TDFileRef(id = file.id, mime = mime, streaming = true, size = size)
+                            p.media = listOf(
+                                TGMedia(kind = TGMedia.Kind.video, thumb = thumb, video = ref.toUriString(), link = link),
+                            )
+                        } else if (file != null && isImage) {
+                            p.media = listOf(
+                                TGMedia(kind = TGMedia.Kind.photo, thumb = "${TDFileRef.SCHEME}://${file.id}", link = link),
+                            )
+                        } else {
+                            p.text = if (name.isNotEmpty()) "📎 $name" else "📎 文件"
+                        }
                     }
                     else -> {
                         p.text = "[暂不支持的消息类型，可在 Telegram 中查看]"
@@ -381,10 +456,12 @@ class TDLibJniEngine : TDEngine {
                 }
                 if (caption != null) {
                     val txt = caption.text.orEmpty()
+                    val shift = if (txt.isNotEmpty() && p.text.isNotEmpty()) p.text.length + 1 else 0
                     if (txt.isNotEmpty()) {
                         p.text = if (p.text.isEmpty()) txt else "${p.text}\n$txt"
                     }
                     p.links = extractUrls(caption)
+                    p.textLinks = extractTextLinks(caption, shift)
                 }
                 val markup = m.replyMarkup
                 if (markup is TdApi.ReplyMarkupInlineKeyboard) {
@@ -403,7 +480,10 @@ class TDLibJniEngine : TDEngine {
                     if (existingIdx != null) {
                         val target = out[existingIdx]
                         target.media = p.media + target.media
-                        if (target.text.isEmpty()) target.text = p.text
+                        if (target.text.isEmpty() && p.text.isNotEmpty()) {
+                            target.text = p.text
+                            target.textLinks = p.textLinks
+                        }
                         target.links = target.links + p.links
                         target.buttons = target.buttons + p.buttons
                         continue
@@ -413,6 +493,19 @@ class TDLibJniEngine : TDEngine {
                 out.add(p)
             }
             return out
+        }
+
+        private val VIDEO_EXTS = listOf(".mp4", ".mkv", ".mov", ".m4v", ".webm", ".ts", ".avi", ".flv")
+        private val IMAGE_EXTS = listOf(".jpg", ".jpeg", ".png", ".webp")
+
+        private fun inferVideoMime(lowerName: String): String = when {
+            lowerName.endsWith(".mkv") -> "video/x-matroska"
+            lowerName.endsWith(".webm") -> "video/webm"
+            lowerName.endsWith(".mov") -> "video/quicktime"
+            lowerName.endsWith(".avi") -> "video/x-msvideo"
+            lowerName.endsWith(".flv") -> "video/x-flv"
+            lowerName.endsWith(".ts") -> "video/mp2t"
+            else -> "video/mp4"
         }
 
         private fun extractUrls(ft: TdApi.FormattedText): List<String> {
@@ -427,10 +520,37 @@ class TDLibJniEngine : TDEngine {
                         val end = e.offset + e.length
                         if (start >= 0 && end <= text.length && start < end) {
                             val raw = text.substring(start, end)
-                            out.add(if (raw.startsWith("http", ignoreCase = true)) raw else "https://$raw")
+                            val hasScheme = raw.startsWith("http", ignoreCase = true) || raw.startsWith("tg:", ignoreCase = true)
+                            out.add(if (hasScheme) raw else "https://$raw")
                         }
                     }
                 }
+            }
+            return out
+        }
+
+        private fun extractTextLinks(ft: TdApi.FormattedText, shift: Int): List<TGTextLink> {
+            val text = ft.text.orEmpty()
+            val entities = ft.entities ?: return emptyList()
+            if (text.isEmpty() || entities.isEmpty()) return emptyList()
+            val out = ArrayList<TGTextLink>()
+            for (e in entities) {
+                val start = e.offset
+                val end = e.offset + e.length
+                if (start < 0 || end > text.length || start >= end) continue
+                val url = when (val t = e.type) {
+                    is TdApi.TextEntityTypeTextUrl -> t.url?.trim().orEmpty()
+                    is TdApi.TextEntityTypeUrl -> {
+                        val raw = text.substring(start, end).trim()
+                        if (raw.startsWith("http", ignoreCase = true) || raw.startsWith("tg:", ignoreCase = true)) raw else "https://$raw"
+                    }
+                    is TdApi.TextEntityTypeMention -> {
+                        val mention = text.substring(start, end).trim().removePrefix("@")
+                        if (mention.isNotEmpty()) "https://t.me/$mention" else ""
+                    }
+                    else -> ""
+                }
+                if (url.isNotEmpty()) out.add(TGTextLink(offset = start + shift, length = e.length, url = url))
             }
             return out
         }

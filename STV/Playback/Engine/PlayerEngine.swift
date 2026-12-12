@@ -132,6 +132,8 @@ struct MediaTrack: Identifiable, Hashable, Sendable {
     func setSharpen(_ level: Int)
     /// Real-time SDR-to-HDR inverse tone mapping on SDR content.
     func setSdrToHdr(_ enabled: Bool)
+    /// Audio-only background playback mode (detach video layer / disable video track while backgrounded, #123).
+    func setBackgroundAudioOnly(_ enabled: Bool)
 }
 
 extension PlayerEngine {
@@ -142,4 +144,5 @@ extension PlayerEngine {
     func recoverVideoSurface() {}
     func setSharpen(_ level: Int) {}
     func setSdrToHdr(_ enabled: Bool) {}
+    func setBackgroundAudioOnly(_ enabled: Bool) {}
 }

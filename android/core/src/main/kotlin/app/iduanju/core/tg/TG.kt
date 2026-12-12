@@ -42,23 +42,82 @@ data class TGMedia(val kind: Kind, val thumb: String, val video: String? = null,
 }
 data class TGButton(val text: String, val url: String)
 data class TGLinkPreview(val site: String, val title: String, val desc: String, val image: String, val url: String)
-data class TGPost(val channel: String, val msgId: Int, var date: Long = 0, var author: String = "", var text: String = "", var media: List<TGMedia> = emptyList(),
-                  var links: List<String> = emptyList(), var buttons: List<TGButton> = emptyList(), var preview: TGLinkPreview? = null,
-                  var views: String = "", var forwardedFrom: String = "", var isService: Boolean = false) {
+data class TGTextLink(val offset: Int, val length: Int, val url: String)
+data class TGPost(
+    val channel: String, val msgId: Int, var date: Long = 0, var author: String = "", var text: String = "",
+    var media: List<TGMedia> = emptyList(), var links: List<String> = emptyList(), var buttons: List<TGButton> = emptyList(),
+    var preview: TGLinkPreview? = null, var views: String = "", var forwardedFrom: String = "", var isService: Boolean = false,
+    var textLinks: List<TGTextLink> = emptyList(),
+) {
     val id get() = channel.lowercase() + "/" + msgId
-    val permalink get() = "https://t.me/$channel/$msgId"
+    val permalink: String
+        get() {
+            if (channel.startsWith("td-")) {
+                val cid = channel.removePrefix("td").toLongOrNull()
+                if (cid != null && cid < -1_000_000_000_000L) {
+                    return "https://t.me/c/${-1_000_000_000_000L - cid}/$msgId"
+                }
+            }
+            return "https://t.me/$channel/$msgId"
+        }
 }
 data class TGChannelPage(val info: TGChannel?, val posts: List<TGPost>, val before: Int?)
 
 object TGParser {
     private fun bg(e: Element?): String = e?.attr("style")?.let { Regex("background-image:url\\('([^']+)'\\)").find(it)?.groupValues?.get(1) } ?: ""
     private fun clock(s: String) = s.split(":").fold(0) { a, p -> a * 60 + (p.toIntOrNull() ?: 0) }
-    /** Message HTML → plain text keeping line breaks. */
-    fun text(e: Element?): String {
-        if (e == null) return ""
-        val c = e.clone(); c.select("br").forEach { it.after("\n"); it.remove() }
-        return org.jsoup.parser.Parser.unescapeEntities(c.wholeText(), false).trim()
+    private fun normalizeHref(raw: String): String? {
+        val h = raw.trim()
+        return when {
+            h.isEmpty() || h.startsWith("?") || h.startsWith("#") || h.startsWith("javascript:", ignoreCase = true) -> null
+            h.startsWith("http://", ignoreCase = true) || h.startsWith("https://", ignoreCase = true) || h.startsWith("tg:", ignoreCase = true) -> h
+            h.startsWith("//") -> "https:$h"
+            h.startsWith("t.me/", ignoreCase = true) || h.startsWith("telegram.me/", ignoreCase = true) -> "https://$h"
+            h.startsWith("/") -> "https://t.me$h"
+            else -> null
+        }
     }
+
+    /** Message HTML -> plain text keeping line breaks + UTF-16 anchor offsets. */
+    fun richText(e: Element?): Pair<String, List<TGTextLink>> {
+        if (e == null) return "" to emptyList()
+        val sb = StringBuilder()
+        val rawLinks = ArrayList<TGTextLink>()
+        fun walk(node: org.jsoup.nodes.Node) {
+            when (node) {
+                is org.jsoup.nodes.TextNode -> sb.append(org.jsoup.parser.Parser.unescapeEntities(node.wholeText, false))
+                is Element -> {
+                    if (node.normalName() == "br") {
+                        sb.append('\n')
+                        return
+                    }
+                    val href = if (node.normalName() == "a") normalizeHref(node.attr("href")) else null
+                    val start = sb.length
+                    for (child in node.childNodes()) walk(child)
+                    val end = sb.length
+                    if (href != null && end > start) rawLinks.add(TGTextLink(start, end - start, href))
+                }
+            }
+        }
+        for (child in e.childNodes()) walk(child)
+        val full = sb.toString()
+        var lead = 0
+        while (lead < full.length && full[lead].isWhitespace()) lead++
+        var tail = full.length
+        while (tail > lead && full[tail - 1].isWhitespace()) tail--
+        if (lead >= tail) return "" to emptyList()
+        val trimmed = full.substring(lead, tail)
+        if (rawLinks.isEmpty()) return trimmed to emptyList()
+        val links = ArrayList<TGTextLink>(rawLinks.size)
+        for (l in rawLinks) {
+            val s = maxOf(l.offset, lead) - lead
+            val end = minOf(l.offset + l.length, tail) - lead
+            if (end > s) links.add(TGTextLink(s, end - s, l.url))
+        }
+        return trimmed to links
+    }
+
+    fun text(e: Element?): String = richText(e).first
 
     fun page(html: String, channel: String): TGChannelPage {
         val doc = Jsoup.parse(html, "https://t.me/")
@@ -88,8 +147,10 @@ object TGParser {
         p.views = w.selectFirst(".tgme_widget_message_views")?.text().orEmpty()
         // the post's own text is the last js-message_text (a reply quote comes first)
         w.select("div.js-message_text").lastOrNull()?.let { body ->
-            p.text = text(body)
-            p.links = body.select("a[href]").map { it.attr("href") }.filter { it.startsWith("http") || it.startsWith("tg:") }
+            val (plain, rich) = richText(body)
+            p.text = plain
+            p.textLinks = rich
+            p.links = body.select("a[href]").mapNotNull { normalizeHref(it.attr("href")) }
         }
         p.media = w.select("a.tgme_widget_message_photo_wrap, a.tgme_widget_message_video_player").mapNotNull { a ->
             val link = a.attr("href").replace("?single", "")

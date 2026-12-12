@@ -48,6 +48,22 @@ class TGStore(ctx: Context) {
         channel(u)?.let { return it }
         return TGChannel(u, isAdult = adult).also { channels.add(it); save() }
     }
+    fun upsertMeta(info: TGChannel) {
+        val idx = channels.indexOfFirst { it.id == info.id }
+        if (idx >= 0) {
+            val cur = channels[idx]
+            val next = cur.copy(
+                title = info.title.ifEmpty { cur.title },
+                avatar = info.avatar.ifEmpty { cur.avatar },
+                subscribers = info.subscribers.ifEmpty { cur.subscribers },
+                about = info.about.ifEmpty { cur.about },
+            )
+            if (next != cur) {
+                channels[idx] = next
+                save()
+            }
+        }
+    }
     fun remove(id: String) {
         channels.removeAll { it.id == id }
         posts.remove(id); before.remove(id); backend.remove(id); errors.remove(id)
@@ -62,6 +78,19 @@ class TGStore(ctx: Context) {
         val chId = parts[0].lowercase()
         val msgId = parts[1].toIntOrNull() ?: return null
         return posts[chId]?.firstOrNull { it.msgId == msgId }
+    }
+
+    fun replacePost(p: TGPost) {
+        val chId = p.channel.lowercase()
+        val list = posts[chId] ?: return
+        val idx = list.indexOfFirst { it.msgId == p.msgId }
+        if (idx >= 0) {
+            val old = list[idx]
+            val next = if (p.channel != old.channel) p.copy(channel = old.channel) else p
+            val copy = list.toMutableList()
+            copy[idx] = next
+            posts[chId] = copy
+        }
     }
 
     /** Merged newest-first feed. */
@@ -79,50 +108,14 @@ class TGStore(ctx: Context) {
                 loading.add(c.id)
                 try {
                     val cursor = if (more) before[c.id] else null
-                    if (more && backend[c.id] == Backend.tdlib && td != null) {
-                        loadViaTDLib(td, c, cursor, more)
-                        return@async
-                    }
-                    if (!more && c.previewUnavailable != null && td != null && td.waitUntilSettled()) {
-                        loadViaTDLib(td, c, null, more = false)
-                        return@async
-                    }
-                    try {
-                        val p = withContext(Dispatchers.IO) { client.page(c.username, cursor) }
-                        p.info?.let { i ->
-                            val idx = channels.indexOfFirst { it.id == c.id }
-                            if (idx >= 0) {
-                                channels[idx] = channels[idx].copy(
-                                    title = i.title, avatar = i.avatar, subscribers = i.subscribers, about = i.about,
-                                    previewUnavailable = null,
-                                )
-                                save()
-                            }
+                    val tdReady = td != null && td.waitUntilSettled()
+                    if (tdReady && td != null) {
+                        val tdOk = loadViaTDLib(td, c, cursor, more)
+                        if (!tdOk && c.previewUnavailable == null && c.id !in tdRestricted) {
+                            loadViaWeb(c, cursor, more, tdFallbackError = errors[c.id])
                         }
-                        val old = if (more) posts[c.id].orEmpty() else emptyList()
-                        posts[c.id] = (old + p.posts).distinctBy { it.msgId }.sortedByDescending { it.msgId }
-                        before[c.id] = p.before
-                        backend[c.id] = Backend.web
-                        errors.remove(c.id)
-                        needsTDLogin.remove(c.id)
-                        tdRestricted.remove(c.id)
-                    } catch (webErr: Exception) {
-                        val msg = webErr.message ?: "加载失败"
-                        val previewBlocked = "网页预览不可用" in msg
-                        if (previewBlocked) {
-                            val idx = channels.indexOfFirst { it.id == c.id }
-                            if (idx >= 0 && channels[idx].previewUnavailable == null) {
-                                channels[idx] = channels[idx].copy(previewUnavailable = msg)
-                                save()
-                            }
-                        }
-                        // Fallback to TDLib automatically when logged in (matches iOS TGStore).
-                        if (td != null && td.waitUntilSettled()) {
-                            loadViaTDLib(td, c, if (more) cursor else null, more)
-                        } else {
-                            if (c.id !in needsTDLogin) needsTDLogin.add(c.id)
-                            errors[c.id] = if (previewBlocked) "$msg 登录 TDLib 后可直接在此读取。" else msg
-                        }
+                    } else {
+                        loadViaWeb(c, cursor, more, tdFallbackError = null)
                     }
                 } finally {
                     loading.remove(c.id)
@@ -131,8 +124,48 @@ class TGStore(ctx: Context) {
         }.awaitAll()
     }
 
-    private suspend fun loadViaTDLib(td: TDLibService, c: TGChannel, cursor: Int?, more: Boolean) {
+    private suspend fun loadViaWeb(c: TGChannel, cursor: Int?, more: Boolean, tdFallbackError: String?) {
         try {
+            val p = withContext(Dispatchers.IO) { client.page(c.username, cursor) }
+            p.info?.let { i ->
+                val idx = channels.indexOfFirst { it.id == c.id }
+                if (idx >= 0) {
+                    channels[idx] = channels[idx].copy(
+                        title = i.title, avatar = i.avatar, subscribers = i.subscribers, about = i.about,
+                        previewUnavailable = null,
+                    )
+                    save()
+                }
+            }
+            val old = if (more) posts[c.id].orEmpty() else emptyList()
+            posts[c.id] = (old + p.posts).distinctBy { it.msgId }.sortedByDescending { it.msgId }
+            before[c.id] = p.before
+            backend[c.id] = Backend.web
+            errors.remove(c.id)
+            needsTDLogin.remove(c.id)
+            tdRestricted.remove(c.id)
+        } catch (webErr: Exception) {
+            val msg = webErr.message ?: "加载失败"
+            val previewBlocked = "网页预览不可用" in msg
+            if (previewBlocked) {
+                val idx = channels.indexOfFirst { it.id == c.id }
+                if (idx >= 0 && channels[idx].previewUnavailable == null) {
+                    channels[idx] = channels[idx].copy(previewUnavailable = msg)
+                    save()
+                }
+            }
+            if (tdFallbackError != null) {
+                errors[c.id] = tdFallbackError
+            } else {
+                if (c.id !in needsTDLogin) needsTDLogin.add(c.id)
+                errors[c.id] = if (previewBlocked) "$msg 登录 TDLib 后可直接在此读取。" else msg
+            }
+        }
+    }
+
+    /** Returns true when TDLib handled the request definitively (either succeeded, or returned a definite restriction/private error). */
+    private suspend fun loadViaTDLib(td: TDLibService, c: TGChannel, cursor: Int?, more: Boolean): Boolean {
+        return try {
             val r = td.channelPage(c.username, cursor)
             val old = if (more) posts[c.id].orEmpty() else emptyList()
             posts[c.id] = (old + r.posts).distinctBy { it.msgId }.sortedByDescending { it.msgId }
@@ -151,14 +184,24 @@ class TGStore(ctx: Context) {
                     save()
                 }
             }
+            true
         } catch (e: TDException.Restricted) {
             errors[c.id] = e.message.orEmpty()
             if (c.id !in tdRestricted) tdRestricted.add(c.id)
+            true
+        } catch (e: TDException.PrivateChannel) {
+            errors[c.id] = e.message.orEmpty()
+            true
+        } catch (e: TDException.NotFound) {
+            errors[c.id] = e.message.orEmpty()
+            true
         } catch (e: TDException.NotLoggedIn) {
             errors[c.id] = e.message.orEmpty()
             if (c.id !in needsTDLogin) needsTDLogin.add(c.id)
+            false
         } catch (e: Exception) {
             errors[c.id] = "TDLib：${e.message ?: e.javaClass.simpleName}"
+            false
         }
     }
 

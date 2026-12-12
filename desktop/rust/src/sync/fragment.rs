@@ -7,6 +7,7 @@ use super::view::project_portable;
 use crate::library::LibraryStore;
 use crate::models::{AppSettings, HomeFolderConfig, InstalledPlugin, MacCmsSite};
 use crate::plugin_runtime::load_plugin_cookies;
+use crate::telegram::models::TgChannel;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 
@@ -34,6 +35,7 @@ pub fn desktop_fragment(store: &LibraryStore) -> Value {
             .iter()
             .filter_map(|p| plugin_bundle(store, p))
             .collect::<Vec<_>>(),
+        "tgChannels": store.state.tg_channels.iter().map(tg_channel).collect::<Vec<_>>(),
     })
 }
 
@@ -80,6 +82,15 @@ fn cms_site(s: &MacCmsSite) -> Value {
         obj.insert("origin".into(), json!(origin));
     }
     item
+}
+
+fn tg_channel(c: &TgChannel) -> Value {
+    json!({
+        "username": c.username,
+        "title": c.title,
+        "isAdult": c.is_adult,
+        "adBlock": c.ad_block
+    })
 }
 
 /// 非 secret 类型的插件设置；secret 只留在本机。

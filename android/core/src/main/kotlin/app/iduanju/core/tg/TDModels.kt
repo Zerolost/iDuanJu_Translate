@@ -53,6 +53,12 @@ data class TDChannelInfo(
     val hasSensitiveContent: Boolean = false,
 )
 
+data class TDInviteInfo(
+    val chatId: Long,
+    val title: String,
+    val memberCount: Int,
+    val isChannel: Boolean,
+)
 /** TDLib message ids are server ids << 20 for server-side messages. */
 object TDMsgId {
     fun server(td: Long): Int = (td ushr 20).toInt()
@@ -78,28 +84,130 @@ data class TGBotLink(val bot: String, val payload: String) {
 
     companion object {
         fun parse(raw: String): TGBotLink? {
-            val s = raw.trim()
+            var s = raw.trim()
             if (s.isEmpty()) return null
+            if (TGDeepLink.isSchemelessTg(s)) s = "https://$s"
             val uri = runCatching { java.net.URI(s) }.getOrNull() ?: return null
-            val query = uri.rawQuery.orEmpty().split('&').mapNotNull { kv ->
-                val i = kv.indexOf('=')
-                if (i <= 0) null else {
-                    val k = kv.substring(0, i).lowercase()
-                    val v = runCatching { java.net.URLDecoder.decode(kv.substring(i + 1), "UTF-8") }.getOrElse { kv.substring(i + 1) }
-                    k to v
-                }
-            }.toMap()
-            val payload = query["start"]?.takeIf { it.isNotEmpty() } ?: return null
+            val query = TGDeepLink.parseQuery(uri.rawQuery, plusAsSpace = true)
+            val payload = (query["start"] ?: query["startapp"])?.takeIf { it.isNotEmpty() } ?: return null
             val scheme = uri.scheme?.lowercase().orEmpty()
             val host = uri.host?.lowercase().orEmpty()
             val bot = when {
                 scheme == "tg" && host == "resolve" -> query["domain"]
-                host in setOf("t.me", "www.t.me", "telegram.me", "www.telegram.me", "telegram.dog") ->
-                    uri.path.orEmpty().trim('/').substringBefore('/')
+                host in TGDeepLink.TG_HOSTS -> uri.path.orEmpty().trim('/').substringBefore('/')
                 else -> null
-            }?.takeIf { it.length in 3..64 && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' } }
+            }?.takeIf { it.lowercase() !in TGDeepLink.RESERVED_PATHS && TGDeepLink.isValidUsername(it, minLen = 3) }
                 ?: return null
             return TGBotLink(bot, payload)
+        }
+    }
+}
+
+/** Unified in-app Telegram link classification (`t.me/...`, `tg://...`, `@mention`). */
+sealed interface TGDeepLink {
+    data class Bot(val link: TGBotLink) : TGDeepLink
+    data class Channel(val username: String, val msgId: Int? = null) : TGDeepLink
+    data class PrivateChat(val chatId: Long, val msgId: Int? = null) : TGDeepLink
+    data class Invite(val link: String) : TGDeepLink
+
+    companion object {
+        val TG_HOSTS = setOf("t.me", "www.t.me", "telegram.me", "www.telegram.me", "telegram.dog", "www.telegram.dog")
+        val RESERVED_PATHS = setOf(
+            "iv", "share", "addstickers", "addemoji", "addtheme", "setlanguage",
+            "proxy", "socks", "bg", "login", "contact", "nft", "giftcode",
+            "boost", "addlist", "c", "joinchat", "s",
+        )
+
+        internal fun isSchemelessTg(s: String): Boolean {
+            val l = s.lowercase()
+            return TG_HOSTS.any { h -> l.startsWith("$h/") || l.startsWith("$h?") }
+        }
+
+        internal fun isValidUsername(s: String, minLen: Int = 4): Boolean =
+            s.length in minLen..64 && s.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' }
+
+        internal fun parseQuery(rawQuery: String?, plusAsSpace: Boolean = false): Map<String, String> {
+            if (rawQuery.isNullOrEmpty()) return emptyMap()
+            val out = LinkedHashMap<String, String>()
+            for (kv in rawQuery.split('&')) {
+                val i = kv.indexOf('=')
+                if (i <= 0) continue
+                val k = kv.substring(0, i).lowercase()
+                val rawVal = kv.substring(i + 1)
+                val enc = if (plusAsSpace) rawVal else rawVal.replace("+", "%2B")
+                val v = runCatching { java.net.URLDecoder.decode(enc, "UTF-8") }.getOrElse { rawVal }
+                out[k] = v
+            }
+            return out
+        }
+
+        fun parse(raw: String): TGDeepLink? {
+            var s = raw.trim()
+            if (s.isEmpty()) return null
+            if (s.startsWith("@")) {
+                val u = s.drop(1)
+                return if (u.lowercase() !in RESERVED_PATHS && isValidUsername(u)) Channel(u, null) else null
+            }
+            TGBotLink.parse(s)?.let { return Bot(it) }
+            if (isSchemelessTg(s)) s = "https://$s"
+            val uri = runCatching { java.net.URI(s) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            val host = uri.host?.lowercase().orEmpty()
+            if (scheme == "tg") return parseTgScheme(host, parseQuery(uri.rawQuery, plusAsSpace = false))
+            if ((scheme == "http" || scheme == "https") && host in TG_HOSTS) {
+                return parseWebPath(uri.path.orEmpty())
+            }
+            return null
+        }
+
+        private fun parseTgScheme(host: String, query: Map<String, String>): TGDeepLink? = when (host) {
+            "join" -> query["invite"]?.trim()?.takeIf { it.isNotEmpty() }?.let { Invite("https://t.me/+$it") }
+            "privatepost" -> {
+                val rawId = query["channel"]?.toLongOrNull()?.takeIf { it > 0L }
+                val postId = query["post"]?.toIntOrNull()?.takeIf { it > 0 }
+                rawId?.let { PrivateChat(chatId = -1_000_000_000_000L - it, msgId = postId) }
+            }
+            "resolve" -> {
+                val domain = query["domain"]?.trim().orEmpty()
+                if (domain.lowercase() !in RESERVED_PATHS && isValidUsername(domain)) {
+                    val postId = query["post"]?.toIntOrNull()?.takeIf { it > 0 }
+                    Channel(domain, postId)
+                } else null
+            }
+            else -> null
+        }
+
+        private fun parseWebPath(rawPath: String): TGDeepLink? {
+            val segs = rawPath.split('/').filter { it.isNotEmpty() }
+            if (segs.isEmpty()) return null
+            val first = segs[0]
+            val firstLower = first.lowercase()
+            if (first.startsWith("+")) {
+                val hash = first.drop(1)
+                return if (hash.isNotEmpty()) Invite("https://t.me/+$hash") else null
+            }
+            if (firstLower == "joinchat") {
+                val hash = segs.getOrNull(1).orEmpty()
+                return if (hash.isNotEmpty()) Invite("https://t.me/joinchat/$hash") else null
+            }
+            if (firstLower == "c") {
+                val rawId = segs.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0L } ?: return null
+                val tailIds = segs.drop(2)
+                if (tailIds.any { it.toIntOrNull() == null }) return null
+                val msgId = tailIds.lastOrNull()?.toIntOrNull()?.takeIf { it > 0 }
+                return PrivateChat(chatId = -1_000_000_000_000L - rawId, msgId = msgId)
+            }
+            val channelSegs = if (firstLower == "s") segs.drop(1) else segs
+            if (channelSegs.isEmpty()) return null
+            val username = channelSegs[0]
+            if (username.lowercase() in RESERVED_PATHS || !isValidUsername(username)) return null
+            val rest = channelSegs.drop(1)
+            if (rest.isEmpty()) return Channel(username, null)
+            if (rest.all { it.toIntOrNull() != null }) {
+                val msgId = rest.last().toIntOrNull()?.takeIf { it > 0 }
+                return if (msgId != null) Channel(username, msgId) else null
+            }
+            return null
         }
     }
 }
@@ -120,4 +228,7 @@ interface TDEngine : TDFileStreamSource {
     suspend fun download(fileId: Int): java.io.File
     suspend fun sensitiveContent(): Pair<Boolean, Boolean>
     suspend fun setSensitiveContent(enabled: Boolean)
+    suspend fun checkInvite(inviteLink: String): TDInviteInfo
+    suspend fun joinInvite(inviteLink: String): TDChat
+    suspend fun getPost(chatId: Long, channel: String, msgId: Int): TGPost? = null
 }
