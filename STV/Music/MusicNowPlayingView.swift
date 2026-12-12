@@ -53,8 +53,14 @@ struct MusicMiniPlayerBar: View {
                 }
             } label: {
                 HStack(spacing: 10) {
-                    YMCoverImage(url: track.coverURL, corner: 7)
+                    // Exact geometric concentricity inside 56pt Capsule (R=28):
+                    // 40pt circular cover (R=20) + 8pt leading/top/bottom inset == 28pt capsule arc.
+                    YMCoverImage(url: track.coverURL, isCircle: true)
                         .frame(width: 40, height: 40)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color.white.opacity(scheme == .dark ? 0.22 : 0.45), lineWidth: 0.6)
+                        )
                         .shadow(color: .black.opacity(0.16), radius: 4, y: 1)
                         .musicContinuityMatch("music.cover", in: playerNS)
 
@@ -79,9 +85,9 @@ struct MusicMiniPlayerBar: View {
             HStack(spacing: 2) {
                 Button { player.previousTrack() } label: {
                     Image(systemName: "backward.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(CodaTheme.fg(scheme).opacity(0.86))
-                        .frame(width: 34, height: 34)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(CodaTheme.fg(scheme).opacity(0.78))
+                        .frame(width: 32, height: 34)
                 }
                 .buttonStyle(.plain)
 
@@ -90,7 +96,7 @@ struct MusicMiniPlayerBar: View {
                 } else {
                     Button { player.togglePlayPause() } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(CodaTheme.fg(scheme))
                             .frame(width: 36, height: 36)
                     }
@@ -100,17 +106,22 @@ struct MusicMiniPlayerBar: View {
 
                 Button { player.nextTrack() } label: {
                     Image(systemName: "forward.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(CodaTheme.fg(scheme).opacity(0.86))
-                        .frame(width: 34, height: 34)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(CodaTheme.fg(scheme).opacity(0.78))
+                        .frame(width: 32, height: 34)
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.leading, 8)
-        .padding(.trailing, 10)
-        .frame(height: 54)
+        .padding(.trailing, 8)
+        .frame(height: 56)
+        .background(
+            Capsule(style: .continuous)
+                .fill(scheme == .dark ? Color(red: 0.10, green: 0.10, blue: 0.13).opacity(0.72) : Color.white.opacity(0.84))
+        )
         .codaGlassSurface(Capsule(style: .continuous))
+        .codaConcentricCapsuleContainer()
         .musicContinuityMatch("music.container", in: playerNS)
         .offset(x: reduceMotion ? 0 : dragX)
         .gesture(
@@ -133,6 +144,9 @@ struct MusicMiniPlayerBar: View {
     }
 
     private func iPadDockedBar(track: MusicTrack) -> some View {
+        // Exact concentricity: 62pt bar (R=22) -> 10pt vertical/leading inset -> 42pt cover (R=12).
+        let barInset: CGFloat = 10
+        let coverRadius = CodaConcentric.inner(outer: CodaTheme.Radius.iPadBar, inset: barInset) // 12pt
         let shape = RoundedRectangle(cornerRadius: CodaTheme.Radius.iPadBar, style: .continuous)
         return HStack(spacing: 14) {
             Button {
@@ -141,8 +155,9 @@ struct MusicMiniPlayerBar: View {
                 }
             } label: {
                 HStack(spacing: 12) {
-                    YMCoverImage(url: track.coverURL, corner: 8)
+                    YMCoverImage(url: track.coverURL, corner: coverRadius)
                         .frame(width: 42, height: 42)
+                        .codaConcentricClip(fallback: coverRadius)
                         .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
                         .musicContinuityMatch("music.cover", in: playerNS)
 
@@ -221,9 +236,11 @@ struct MusicMiniPlayerBar: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.leading, barInset)
+        .padding(.trailing, 12)
         .frame(height: 62)
         .codaGlassSurface(shape)
+        .codaConcentricContainer(radius: CodaTheme.Radius.iPadBar)
         .musicContinuityMatch("music.container", in: playerNS)
     }
 }
@@ -550,6 +567,7 @@ struct MusicNowPlayingView: View {
                         }
                         .overlay {
                             MusicRoutePickerButton(tint: .clear)
+                                .frame(width: 120, height: 36)
                                 .opacity(0.02)
                         }
 
@@ -670,24 +688,26 @@ struct MusicNowPlayingView: View {
     // MARK: - 3. iPhone & iPad Portrait Stage (Coda Morphing Artwork <-> Full-Height Lyrics / Queue)
 
     private func codaPhonePortraitStage(track: MusicTrack, size: CGSize) -> some View {
-        let contentW = min(size.width - 48, 430)
-        let coverSide = max(210, min(contentW, size.height - 420, 326))
+        let horizontalInset: CGFloat = 24
+        let contentW = min(size.width - horizontalInset * 2, 420)
+        // Reserve ~395pt for grabber + metadata + scrubber + transport + volume + utility row so artwork fills the upper half generously like Coda/Apple Music
+        let coverSide = max(220, min(contentW, size.height - 405))
 
         return VStack(spacing: 0) {
             // Centered Top Grabber Handle
             Button { closePlayer() } label: {
                 Capsule()
-                    .fill(Color.white.opacity(0.50))
-                    .frame(width: 54, height: 5)
+                    .fill(Color.white.opacity(0.48))
+                    .frame(width: 48, height: 5)
                     .padding(.vertical, 10)
                     .padding(.horizontal, 48)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.top, 4)
+            .padding(.top, 2)
 
             if portraitPanel != .artwork {
-                // Coda compact 64x64 top track header when Lyrics or Queue is open
+                // Coda compact 60x60 top track header when Lyrics or Queue is open
                 HStack(spacing: 12) {
                     Button {
                         withAnimation(DS.motion(.easeInOut(duration: 0.24), reduce: reduceMotion)) {
@@ -725,24 +745,26 @@ struct MusicNowPlayingView: View {
 
                     codaMoreMenu(for: track)
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, horizontalInset)
                 .padding(.top, 4)
                 .padding(.bottom, 8)
                 .transition(.opacity)
             }
 
-            // Center Stage: Artwork OR In-Place Lyrics OR In-Place Queue
+            // Center Stage: Generous Edge-Balanced Artwork OR Full-Height Lyrics / Queue
             Group {
                 switch portraitPanel {
                 case .artwork:
                     VStack {
-                        Spacer(minLength: 8)
-                        YMCoverImage(url: track.coverURL, corner: 16)
+                        Spacer(minLength: 10)
+                        YMCoverImage(url: track.coverURL, corner: 24)
                             .frame(width: coverSide, height: coverSide)
+                            .codaConcentricClip(fallback: 24)
+                            .codaConcentricBorder(Color.white.opacity(0.14), lineWidth: 0.6, fallback: 24)
                             .shadow(
-                                color: .black.opacity(player.isPlaying ? 0.44 : 0.24),
-                                radius: player.isPlaying ? 28 : 14,
-                                y: player.isPlaying ? 16 : 8
+                                color: .black.opacity(player.isPlaying ? 0.46 : 0.24),
+                                radius: player.isPlaying ? 30 : 14,
+                                y: player.isPlaying ? 18 : 8
                             )
                             .scaleEffect(player.isPlaying ? 1.0 : 0.86)
                             .animation(DS.motion(.spring(response: 0.42, dampingFraction: 0.72), reduce: reduceMotion), value: player.isPlaying)
@@ -752,7 +774,7 @@ struct MusicNowPlayingView: View {
                                     portraitPanel = .lyrics
                                 }
                             }
-                        Spacer(minLength: 10)
+                        Spacer(minLength: 16)
                     }
                 case .lyrics:
                     NowPlayingLyricsStage(
@@ -782,62 +804,69 @@ struct MusicNowPlayingView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Track Info Row (only when showing full artwork)
-            if portraitPanel == .artwork {
-                VStack(alignment: .leading, spacing: 6) {
-                    codaTrackInfoRow(track: track, titleSize: 21, artistSize: 15.5)
-                    if let msg = player.statusMessage {
-                        Text(msg)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.75))
-                            .lineLimit(1)
+            // Bottom Control Cluster (1:1 Coda vertical rhythm, pinned cleanly to bottom safe area)
+            VStack(spacing: 0) {
+                if portraitPanel == .artwork {
+                    VStack(alignment: .leading, spacing: 5) {
+                        codaTrackInfoRow(track: track, titleSize: 22, artistSize: 15.5)
+                        if let msg = player.statusMessage {
+                            Text(msg)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.bottom, 18)
+                }
+
+                // Scrubber + Centered Lossless/Hi-Res Quality Capsule
+                codaScrubberWithQuality(track: track)
+                    .padding(.bottom, 22)
+
+                // Unboxed Clean Coda 5-Button Transport Controls
+                codaTransportRow(playSize: 40, skipSize: 28, auxSize: 17)
+                    .padding(.bottom, 22)
+
+                // System Volume Bar (Coda / Apple Music signature)
+                CodaSystemVolumeBar()
+                    .padding(.bottom, 14)
+
+                // Bottom Utility Bar (strictly fixed 44pt height so AVRoutePickerView can NEVER expand vertically!)
+                HStack(spacing: 0) {
+                    ZStack {
+                        Image(systemName: audioRoute.symbolName)
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.76))
+                        MusicRoutePickerButton(tint: .clear)
+                            .frame(width: 40, height: 40)
+                            .opacity(0.02)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+
+                    codaPortraitUtilityBtn(icon: "quote.bubble", active: portraitPanel == .lyrics) {
+                        withAnimation(DS.motion(.easeInOut(duration: 0.24), reduce: reduceMotion)) {
+                            portraitPanel = portraitPanel == .lyrics ? .artwork : .lyrics
+                        }
+                    }
+                    codaPortraitUtilityBtn(icon: "slider.vertical.3", active: fxStore.settings.on) {
+                        showEffectsSheet = true
+                    }
+                    codaPortraitUtilityBtn(icon: "dot.radiowaves.left.and.right", active: false) {
+                        openAlternatives(for: track)
+                    }
+                    codaPortraitUtilityBtn(icon: "list.bullet", active: portraitPanel == .queue) {
+                        withAnimation(DS.motion(.easeInOut(duration: 0.24), reduce: reduceMotion)) {
+                            portraitPanel = portraitPanel == .queue ? .artwork : .queue
+                        }
                     }
                 }
-                .padding(.horizontal, 26)
-                .padding(.bottom, 16)
+                .frame(height: 44)
             }
-
-            // Scrubber + Centered Lossless/Hi-Res Quality Capsule
-            codaScrubberWithQuality(track: track)
-                .padding(.horizontal, 26)
-                .padding(.bottom, 18)
-
-            // Unboxed Clean Coda 5-Button Transport Controls
-            codaTransportRow(playSize: 38, skipSize: 26, auxSize: 17)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 18)
-
-            // Bottom Utility Bar (Coda Icon Row)
-            HStack(spacing: 0) {
-                // Output Device Route Picker
-                ZStack {
-                    Image(systemName: audioRoute.symbolName)
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.72))
-                    MusicRoutePickerButton(tint: .clear).opacity(0.02)
-                }
-                .frame(maxWidth: .infinity, minHeight: 42)
-
-                codaPortraitUtilityBtn(icon: "quote.bubble", active: portraitPanel == .lyrics) {
-                    withAnimation(DS.motion(.easeInOut(duration: 0.24), reduce: reduceMotion)) {
-                        portraitPanel = portraitPanel == .lyrics ? .artwork : .lyrics
-                    }
-                }
-                codaPortraitUtilityBtn(icon: "slider.vertical.3", active: fxStore.settings.on) {
-                    showEffectsSheet = true
-                }
-                codaPortraitUtilityBtn(icon: "arrow.triangle.2.circlepath", active: false) {
-                    openAlternatives(for: track)
-                }
-                codaPortraitUtilityBtn(icon: "list.bullet", active: portraitPanel == .queue) {
-                    withAnimation(DS.motion(.easeInOut(duration: 0.24), reduce: reduceMotion)) {
-                        portraitPanel = portraitPanel == .queue ? .artwork : .queue
-                    }
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 16)
+            .frame(width: contentW)
+            .padding(.bottom, 12)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Shared Coda Player Controls

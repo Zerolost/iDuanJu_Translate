@@ -278,8 +278,9 @@ struct YueqianSheetView: View {
                             .foregroundStyle(.white.opacity(0.86))
                     }
 
-                    YMCoverImage(url: coverURL, corner: 18)
+                    YMCoverImage(url: coverURL, corner: 16)
                         .frame(width: 210, height: 210)
+                        .codaConcentricClip(fallback: 16)
                         .shadow(color: .black.opacity(0.36), radius: 22, y: 12)
 
                     Text("「\(lyricHook)」")
@@ -292,21 +293,23 @@ struct YueqianSheetView: View {
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(.white.opacity(0.76))
                 }
-                .padding(24)
+                .padding(18)
                 .background(
+                    // Exact concentricity: cover 16pt + 18pt padding == 34pt outer postcard radius.
                     ZStack {
                         CodaFlowingGradient(palette: palette, variant: Int(track.seed % 4))
                             .opacity(0.45)
-                        RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        RoundedRectangle(cornerRadius: CodaConcentric.outer(inner: 16, inset: 18), style: .continuous)
                             .fill(.ultraThinMaterial)
                             .environment(\.colorScheme, .dark)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: CodaConcentric.outer(inner: 16, inset: 18), style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        RoundedRectangle(cornerRadius: CodaConcentric.outer(inner: 16, inset: 18), style: .continuous)
                             .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.8)
                     )
                 )
+                .codaConcentricContainer(radius: CodaConcentric.outer(inner: 16, inset: 18))
                 .padding(.horizontal, 26)
 
                 HStack(spacing: 12) {

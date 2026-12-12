@@ -123,7 +123,33 @@ extension MusicHomeView {
                     } else {
                         if !shownCharts.isEmpty {
                             VStack(alignment: .leading, spacing: 14) {
-                                CodaSectionHeader("排行榜", subtitle: "实时聚合各平台热门榜单")
+                                CodaSectionHeader("热门榜单", subtitle: "横向滑览各平台趋势榜")
+                                let chartSide: CGFloat = isWideLayout ? 168 : 138
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    LazyHStack(alignment: .top, spacing: 14) {
+                                        ForEach(shownCharts) { chart in
+                                            codaExploreChartSquareCard(chart, side: chartSide)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !shownPlaylists.isEmpty {
+                            VStack(alignment: .leading, spacing: 14) {
+                                CodaSectionHeader("精选歌单", subtitle: "发现高赞主题歌单")
+                                let gridCols: [GridItem] = isWideLayout
+                                    ? [GridItem(.adaptive(minimum: 156, maximum: 186), spacing: 16)]
+                                    : [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+                                LazyVGrid(columns: gridCols, spacing: 20) {
+                                    ForEach(shownPlaylists) { pl in
+                                        codaExplorePlaylistGridCard(pl)
+                                    }
+                                }
+                            }
+                        } else if !shownCharts.isEmpty {
+                            VStack(alignment: .leading, spacing: 14) {
+                                CodaSectionHeader("全部榜单速览")
                                 let cols = isWideLayout ? (mainContentWidth >= 1120 ? 3 : 2) : 1
                                 LazyVGrid(
                                     columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: cols),
@@ -134,21 +160,7 @@ extension MusicHomeView {
                                     }
                                 }
                             }
-                        }
-
-                        if !shownPlaylists.isEmpty {
-                            VStack(alignment: .leading, spacing: 14) {
-                                CodaSectionHeader("精选歌单")
-                                let gridCols: [GridItem] = isWideLayout
-                                    ? [GridItem(.adaptive(minimum: 156, maximum: 186), spacing: 16)]
-                                    : [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
-                                LazyVGrid(columns: gridCols, spacing: 20) {
-                                    ForEach(shownPlaylists) { pl in
-                                        codaExplorePlaylistGridCard(pl)
-                                    }
-                                }
-                            }
-                        } else if shownCharts.isEmpty {
+                        } else {
                             VStack(spacing: 12) {
                                 Text("暂时未能拉取榜单")
                                     .font(.system(size: 15, weight: .semibold))
@@ -167,71 +179,35 @@ extension MusicHomeView {
                 }
             }
             .padding(.horizontal, pad)
-            .padding(.bottom, player.hasActiveSession ? 176 : 112)
+            .padding(.bottom, scrollBottomClearance)
         }
         .scrollIndicators(.hidden)
         .refreshable { await reloadCharts(force: true) }
     }
 
-    private func codaExplorePlaylistGridCard(_ pl: MusicPlaylist) -> some View {
-        Button {
-            Router.push(.musicPlaylist(pl))
-        } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                Color.clear
-                    .aspectRatio(1, contentMode: .fit)
-                    .overlay {
-                        YMCoverImage(url: pl.displayCoverURL, corner: 16)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(alignment: .topTrailing) {
-                        if let badge = pl.playCountText, !badge.isEmpty {
-                            HStack(spacing: 3) {
-                                Image(systemName: "play.fill").font(.system(size: 7.5, weight: .bold))
-                                Text(badge).font(.system(size: 10, weight: .semibold))
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3.5)
-                            .background(Capsule().fill(Color.black.opacity(0.45)))
-                            .padding(8)
-                        }
-                    }
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(CodaTheme.divider(scheme), lineWidth: 0.5)
-                    )
-
-                Text(pl.name)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(CodaTheme.fg(scheme))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-            }
-        }
-        .buttonStyle(PressScale(scale: 0.97))
-    }
-
-    func chartCard(_ chart: MusicChart) -> some View {
+    private func codaExploreChartSquareCard(_ chart: MusicChart, side: CGFloat) -> some View {
         let cover = chart.coverURLs.first ?? ""
+        let p = CodaTheme.palette(forName: chart.displaySourceLabel)
+        // Exact concentricity: 28pt circular play button (R=14) + 8pt inset == 22pt cover corner radius.
+        let cardRadius = CodaConcentric.outerForCircle(diameter: 28, inset: 8) // 22pt
         return Button {
             Router.push(.musicChart(chart))
         } label: {
-            HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 7) {
                 ZStack(alignment: .bottomTrailing) {
                     if !cover.isEmpty {
-                        YMCoverImage(url: cover, corner: 14)
-                            .frame(width: 96, height: 96)
+                        YMCoverImage(url: cover, corner: cardRadius)
+                            .frame(width: side, height: side)
                     } else {
-                        let p = CodaTheme.palette(forName: chart.displaySourceLabel)
                         LinearGradient(colors: [p[0], p[2]], startPoint: .topLeading, endPoint: .bottomTrailing)
-                            .frame(width: 96, height: 96)
+                            .frame(width: side, height: side)
                             .overlay {
-                                Text(String(chart.name.prefix(2)))
-                                    .font(.system(size: 24, weight: .bold))
+                                Text(String(chart.name.prefix(4)))
+                                    .font(.system(size: 20, weight: .bold))
                                     .foregroundStyle(.white)
+                                    .padding(10)
                             }
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
                     }
 
                     if let first = chart.tracks.first {
@@ -247,13 +223,128 @@ extension MusicHomeView {
                                 .shadow(color: .black.opacity(0.24), radius: 5, y: 2)
                         }
                         .buttonStyle(PressScale(scale: 0.90))
-                        .padding(6)
+                        .padding(8)
                     }
                 }
+                .overlay(alignment: .topLeading) {
+                    Text(chart.displaySourceLabel)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(Capsule().fill(Color.black.opacity(0.42)))
+                        .padding(10)
+                }
                 .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
                         .strokeBorder(CodaTheme.divider(scheme), lineWidth: 0.5)
                 )
+                .codaConcentricContainer(radius: cardRadius)
+
+                Text(chart.name)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(CodaTheme.fg(scheme))
+                    .lineLimit(1)
+                    .frame(width: side, alignment: .leading)
+
+                Text(chart.previewTracks.first.map { "\($0.title) · \($0.primaryArtistName)" } ?? chart.updatedLabel)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(CodaTheme.secondary(scheme))
+                    .lineLimit(1)
+                    .frame(width: side, alignment: .leading)
+            }
+            .frame(width: side, alignment: .topLeading)
+        }
+        .buttonStyle(PressScale(scale: 0.97))
+    }
+
+    private func codaExplorePlaylistGridCard(_ pl: MusicPlaylist) -> some View {
+        Button {
+            Router.push(.musicPlaylist(pl))
+        } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                Color.clear
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay {
+                        YMCoverImage(url: pl.displayCoverURL, corner: 18)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(alignment: .topTrailing) {
+                        if let badge = pl.playCountText, !badge.isEmpty {
+                            // 20pt capsule (R=10) + 8pt inset == 18pt outer radius.
+                            HStack(spacing: 3) {
+                                Image(systemName: "play.fill").font(.system(size: 7.5, weight: .bold))
+                                Text(badge).font(.system(size: 10, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .frame(height: 20)
+                            .background(Capsule().fill(Color.black.opacity(0.45)))
+                            .padding(8)
+                        }
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(CodaTheme.divider(scheme), lineWidth: 0.5)
+                    )
+                    .codaConcentricContainer(radius: 18)
+
+                Text(pl.name)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(CodaTheme.fg(scheme))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+        }
+        .buttonStyle(PressScale(scale: 0.97))
+    }
+
+    func chartCard(_ chart: MusicChart) -> some View {
+        let cover = chart.coverURLs.first ?? ""
+        // Double concentricity: outer 26pt -> inset 10pt -> cover 16pt -> inset 4pt -> 24pt play circle (R=12).
+        let cardInset: CGFloat = 10
+        let playInset: CGFloat = 4
+        let coverRadius = CodaConcentric.outerForCircle(diameter: 24, inset: playInset) // 16pt
+        let outerRadius = CodaConcentric.outer(inner: coverRadius, inset: cardInset) // 26pt
+        return Button {
+            Router.push(.musicChart(chart))
+        } label: {
+            HStack(alignment: .center, spacing: 14) {
+                ZStack(alignment: .bottomTrailing) {
+                    if !cover.isEmpty {
+                        YMCoverImage(url: cover, corner: coverRadius)
+                            .frame(width: 96, height: 96)
+                    } else {
+                        let p = CodaTheme.palette(forName: chart.displaySourceLabel)
+                        LinearGradient(colors: [p[0], p[2]], startPoint: .topLeading, endPoint: .bottomTrailing)
+                            .frame(width: 96, height: 96)
+                            .overlay {
+                                Text(String(chart.name.prefix(2)))
+                                    .font(.system(size: 24, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .codaConcentricClip(fallback: coverRadius)
+                    }
+
+                    if let first = chart.tracks.first {
+                        Button {
+                            player.play(track: first, in: chart.tracks, openFull: false)
+                        } label: {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(CodaTheme.onAccent(scheme))
+                                .offset(x: 1)
+                                .frame(width: 24, height: 24)
+                                .background(Circle().fill(CodaTheme.accent))
+                                .shadow(color: .black.opacity(0.24), radius: 5, y: 2)
+                                .contentShape(Circle().inset(by: -6))
+                        }
+                        .buttonStyle(PressScale(scale: 0.90))
+                        .padding(playInset)
+                    }
+                }
+                .codaConcentricClip(fallback: coverRadius)
+                .codaConcentricBorder(CodaTheme.divider(scheme), lineWidth: 0.5, fallback: coverRadius)
 
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
@@ -285,15 +376,16 @@ extension MusicHomeView {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(12)
+            .padding(cardInset)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
                     .fill(CodaTheme.subtleFill(scheme))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
                             .strokeBorder(CodaTheme.divider(scheme), lineWidth: 0.6)
                     )
             )
+            .codaConcentricContainer(radius: outerRadius)
         }
         .buttonStyle(PressScale(scale: 0.985))
     }
@@ -301,10 +393,13 @@ extension MusicHomeView {
     // MARK: - 3. 典藏 (Coda Horizontal 3D Cover Flow with Mirror Reflection)
 
     var archiveItems: [MusicTrack] {
-        var combined = store.favorites + store.recents + store.nasTracks + (charts.first?.tracks ?? [])
+        var combined = store.favorites + dailyTracks + visibleCharts.flatMap(\.tracks) + store.recents + store.nasTracks
         var seen = Set<String>()
         combined = combined.filter { seen.insert($0.album.isEmpty ? $0.id : $0.album).inserted }
-        return Array(combined.prefix(20))
+        // Prioritize tracks with genuine cover artwork so Cover Flow never opens on blank placeholder cards.
+        let withCovers = combined.filter { !$0.coverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let withoutCovers = combined.filter { $0.coverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return Array((withCovers + withoutCovers).prefix(20))
     }
 
     var archiveStage: some View {
@@ -316,17 +411,33 @@ extension MusicHomeView {
         return VStack(spacing: 0) {
             if items.isEmpty {
                 Spacer()
-                VStack(spacing: 10) {
-                    Image(systemName: "square.stack.3d.forward.dottedline")
-                        .font(.system(size: 36, weight: .medium))
-                        .foregroundStyle(CodaTheme.tertiary(scheme))
-                    Text("收藏歌曲或加载榜单后，左右滑动翻阅 3D Cover Flow 唱片架")
-                        .font(.system(size: 14))
+                VStack(spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .fill(CodaTheme.fill(scheme))
+                            .frame(width: 72, height: 72)
+                        Image(systemName: "square.stack.3d.forward.dottedline")
+                            .font(.system(size: 30, weight: .semibold))
+                            .foregroundStyle(CodaTheme.accent)
+                    }
+                    Text("典藏唱片架空空如也")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(CodaTheme.fg(scheme))
+                    Text("收藏歌曲或加载音乐插件榜单后，即可左右滑览 3D Cover Flow 唱片架")
+                        .font(.system(size: 13.5))
                         .foregroundStyle(CodaTheme.secondary(scheme))
                         .multilineTextAlignment(.center)
+                    Button("前往推荐发现音乐") { subTab = .discover }
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(CodaTheme.onPrimaryCTA(scheme))
+                        .padding(.horizontal, 22)
+                        .frame(height: 42)
+                        .background(Capsule().fill(CodaTheme.primaryCTA(scheme)))
+                        .padding(.top, 4)
                 }
-                .padding(.horizontal, pad)
+                .padding(.horizontal, pad + 8)
                 Spacer()
+                Spacer().frame(height: player.shouldShowGlobalMiniBar ? 130 : 80)
             } else if let current {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -358,6 +469,8 @@ extension MusicHomeView {
                 .padding(.horizontal, pad)
                 .padding(.top, isWideLayout ? 8 : 6)
 
+                Spacer(minLength: 8)
+
                 CodaCoverFlowStage(
                     tracks: items,
                     focusIndex: $archiveFocus,
@@ -381,11 +494,11 @@ extension MusicHomeView {
                     }
                 )
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: isWideLayout ? 360 : 280, maxHeight: isWideLayout ? 460 : 340)
+                .frame(minHeight: isWideLayout ? 380 : 350, maxHeight: isWideLayout ? 480 : 450)
 
                 VStack(spacing: 6) {
                     Text(current.title)
-                        .font(.system(size: 20, weight: .bold))
+                        .font(.system(size: 21, weight: .bold))
                         .foregroundStyle(CodaTheme.fg(scheme))
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -430,6 +543,7 @@ extension MusicHomeView {
                     }
                 }
                 .padding(.horizontal, pad)
+                .padding(.top, 4)
 
                 // Coda high-contrast primary Play pill + circular secondary actions
                 HStack(spacing: 12) {
@@ -486,43 +600,116 @@ extension MusicHomeView {
                     .buttonStyle(PressScale(scale: 0.94))
                 }
                 .padding(.horizontal, pad + 8)
-                .padding(.top, 16)
+                .padding(.top, 14)
 
-                Spacer(minLength: player.shouldShowGlobalMiniBar ? 92 : 28)
+                Spacer(minLength: 10)
+
+                // Tactile Cover Thumbnail Strip synced with 3D Cover Flow (fills bottom cleanly & enables 1-tap jumps)
+                ScrollViewReader { stripProxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                                let selected = idx == ci
+                                Button {
+                                    withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.80)) {
+                                        archiveFocus = Double(idx)
+                                        archiveLastIdx = idx
+                                    }
+                                    DS.tick()
+                                } label: {
+                                    YMCoverImage(url: item.coverURL, corner: 10)
+                                        .frame(width: selected ? 58 : 48, height: selected ? 58 : 48)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(selected ? CodaTheme.accent : CodaTheme.divider(scheme), lineWidth: selected ? 2.0 : 0.6)
+                                        )
+                                        .opacity(selected ? 1.0 : 0.62)
+                                        .animation(.easeOut(duration: 0.18), value: ci)
+                                }
+                                .buttonStyle(.plain)
+                                .id(idx)
+                            }
+                        }
+                        .padding(.horizontal, pad)
+                        .padding(.vertical, 6)
+                    }
+                    .onChange(of: ci) { nextIdx in
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            stripProxy.scrollTo(nextIdx, anchor: .center)
+                        }
+                    }
+                }
+
+                Spacer()
+                    .frame(height: isWideLayout ? (player.shouldShowGlobalMiniBar ? 92 : 24) : (player.shouldShowGlobalMiniBar ? 74 : 18))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            // Center initial Cover Flow so both left and right angled sleeves frame the hero card symmetrically.
+            if archiveFocus == 0 && items.count >= 3 {
+                let mid = min(2, items.count / 2)
+                archiveFocus = Double(mid)
+                archiveLastIdx = mid
+            }
+        }
     }
 
-    // MARK: - 4. 音乐库 (Coda Library: Aggregate Header + Favorites + Cloud/Local Playlists + NAS + Recents)
+    // MARK: - 4. 音乐库 (Coda Library: 2x2 Category Hub + Favorites + Cloud/Local Playlists + NAS + Recents)
 
     var libraryScroll: some View {
         let totalPlaylists = store.cloudPlaylists.count + store.playlists.count
-        let segs = ["我喜欢", totalPlaylists > 0 ? "歌单 (\(totalPlaylists))" : "歌单", "个人 NAS", "最近"]
         let cloudLiked = store.cloudPlaylists.first(where: { $0.playCountText == "红心" || $0.name.contains("我喜欢") })
+        let fallbackTracks = !store.recents.isEmpty ? store.recents : (dailyTracks.isEmpty ? visibleCharts.flatMap(\.tracks) : dailyTracks)
 
         return ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                // Coda compact library top header bar: segment pills + quick round actions
-                HStack(spacing: 8) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(segs.indices, id: \.self) { i in
-                                let on = librarySegment == i
-                                Button { librarySegment = i } label: {
-                                    Text(segs[i])
-                                        .font(.system(size: 13.5, weight: on ? .semibold : .medium))
-                                        .foregroundStyle(on ? CodaTheme.onPrimaryCTA(scheme) : CodaTheme.secondary(scheme))
-                                        .padding(.horizontal, 14)
-                                        .frame(height: 32)
-                                        .background(Capsule().fill(on ? CodaTheme.primaryCTA(scheme) : CodaTheme.fill(scheme)))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
+            VStack(alignment: .leading, spacing: 20) {
+                // 1) Coda 2×2 Visual Category Hub (compact, vibrant, zero empty wasteland)
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), spacing: 10),
+                        GridItem(.flexible(), spacing: 10),
+                    ],
+                    spacing: 10
+                ) {
+                    codaLibraryCategoryTile(
+                        title: "我喜欢",
+                        subtitle: store.favorites.isEmpty
+                            ? (cloudLiked != nil ? "云端已同步" : "轻点红心收藏")
+                            : "\(store.favorites.count) 首歌曲",
+                        symbol: "heart.fill",
+                        tint: CodaTheme.heart,
+                        selected: librarySegment == 0
+                    ) { librarySegment = 0 }
 
-                    if librarySegment == 1 {
+                    codaLibraryCategoryTile(
+                        title: "我的歌单",
+                        subtitle: totalPlaylists > 0 ? "\(totalPlaylists) 个歌单" : "云端与本机歌单",
+                        symbol: "music.note.list",
+                        tint: CodaTheme.accent,
+                        selected: librarySegment == 1
+                    ) { librarySegment = 1 }
+
+                    codaLibraryCategoryTile(
+                        title: "个人 NAS",
+                        subtitle: store.nasTracks.isEmpty ? "Navidrome · Emby" : "\(store.nasTracks.count) 首直连",
+                        symbol: "externaldrive.connected.to.line.below",
+                        tint: CodaTheme.rgb(0x6D6EFF),
+                        selected: librarySegment == 2
+                    ) { librarySegment = 2 }
+
+                    codaLibraryCategoryTile(
+                        title: "最近播放",
+                        subtitle: store.recents.isEmpty ? "听歌足迹" : "\(store.recents.count) 首记录",
+                        symbol: "clock.fill",
+                        tint: CodaTheme.rgb(0x00A8E8),
+                        selected: librarySegment == 3
+                    ) { librarySegment = 3 }
+                }
+
+                // Quick action strip for current segment
+                if librarySegment == 1 {
+                    HStack(spacing: 8) {
                         if store.hasAnyLoggedInSource {
                             Button {
                                 Task {
@@ -530,61 +717,60 @@ extension MusicHomeView {
                                     showToast(count > 0 ? "已同步 \(count) 个云端歌单" : "未拉取到云端歌单，请检查登录状态")
                                 }
                             } label: {
-                                if store.syncingCloudPlaylists {
-                                    ProgressView().scaleEffect(0.75).frame(width: 32, height: 32)
-                                } else {
-                                    Image(systemName: "arrow.triangle.2.circlepath")
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(CodaTheme.accent)
-                                        .frame(width: 32, height: 32)
-                                        .background(Circle().fill(CodaTheme.fill(scheme)))
+                                HStack(spacing: 6) {
+                                    if store.syncingCloudPlaylists {
+                                        ProgressView().scaleEffect(0.72)
+                                    } else {
+                                        Image(systemName: "arrow.triangle.2.circlepath")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                    }
+                                    Text(store.syncingCloudPlaylists ? "同步中…" : "同步云端歌单")
+                                        .font(.system(size: 13, weight: .semibold))
                                 }
+                                .foregroundStyle(CodaTheme.accent)
+                                .padding(.horizontal, 14)
+                                .frame(height: 36)
+                                .background(Capsule().fill(CodaTheme.accent.opacity(0.13)))
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("同步账号云端歌单")
                         }
                         Button { showNewPlaylistAlert = true } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 14, weight: .semibold))
+                            Label("新建歌单", systemImage: "plus")
+                                .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(CodaTheme.fg(scheme))
-                                .frame(width: 32, height: 32)
-                                .background(Circle().fill(CodaTheme.fill(scheme)))
+                                .padding(.horizontal, 14)
+                                .frame(height: 36)
+                                .background(Capsule().fill(CodaTheme.fill(scheme)))
                         }
                         .buttonStyle(.plain)
+                        Spacer()
                     }
-
-                    Button { Router.push(.musicSettings) } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(CodaTheme.secondary(scheme))
-                            .frame(width: 32, height: 32)
-                            .background(Circle().fill(CodaTheme.fill(scheme)))
-                    }
-                    .buttonStyle(.plain)
                 }
 
                 if librarySegment == 0 {
                     // Coda Signature "我喜欢的音乐" Cover Hero Row
                     if let liked = cloudLiked {
+                        let likedInset: CGFloat = 10
+                        let likedCoverRadius: CGFloat = 14
+                        let likedOuterRadius = CodaConcentric.outer(inner: likedCoverRadius, inset: likedInset) // 24pt
                         Button { Router.push(.musicPlaylist(liked)) } label: {
                             HStack(spacing: 14) {
                                 ZStack {
                                     if !liked.displayCoverURL.isEmpty {
-                                        YMCoverImage(url: liked.displayCoverURL, corner: 14)
+                                        YMCoverImage(url: liked.displayCoverURL, corner: likedCoverRadius)
                                             .frame(width: 60, height: 60)
                                             .overlay(
-                                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                                    .fill(Color.black.opacity(0.28))
+                                                Color.black.opacity(0.28)
                                             )
                                     } else {
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .fill(CodaTheme.heartGradient)
+                                        CodaTheme.heartGradient
                                             .frame(width: 60, height: 60)
                                     }
                                     Image(systemName: "heart.fill")
                                         .font(.system(size: 22, weight: .bold))
                                         .foregroundStyle(.white)
                                 }
+                                .codaConcentricClip(fallback: likedCoverRadius)
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
                                         Text(liked.name)
@@ -607,28 +793,53 @@ extension MusicHomeView {
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(CodaTheme.tertiary(scheme))
                             }
-                            .padding(12)
+                            .padding(likedInset)
                             .background(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                RoundedRectangle(cornerRadius: likedOuterRadius, style: .continuous)
                                     .fill(CodaTheme.subtleFill(scheme))
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                        RoundedRectangle(cornerRadius: likedOuterRadius, style: .continuous)
                                             .strokeBorder(CodaTheme.divider(scheme), lineWidth: 0.6)
                                     )
                             )
+                            .codaConcentricContainer(radius: likedOuterRadius)
                         }
                         .buttonStyle(PressScale(scale: 0.985))
                     }
 
                     if store.favorites.isEmpty {
-                        if cloudLiked == nil {
-                            emptyHint("还没有收藏歌曲，在播放页点小红心或排行榜收藏")
-                        } else {
-                            Text("本机收藏为空，在播放页点红心可离线收藏到本机")
-                                .font(.system(size: 13))
-                                .foregroundStyle(CodaTheme.secondary(scheme))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 20)
+                        codaLibraryEmptyCard(
+                            symbol: "heart.fill",
+                            tint: CodaTheme.heart,
+                            title: cloudLiked == nil ? "还没有收藏的歌曲" : "本机收藏为空",
+                            subtitle: cloudLiked == nil
+                                ? "在播放页点小红心收藏喜欢的单曲，或登录音乐账号同步你的云端红心歌单"
+                                : "已关联云端红心歌单，在播放页点红心可离线保存到本机收藏",
+                            primaryLabel: "前往推荐发现好歌",
+                            primaryAction: { subTab = .discover },
+                            secondaryLabel: store.hasAnyLoggedInSource ? "同步云端歌单" : "账号与音源设置",
+                            secondaryAction: {
+                                if store.hasAnyLoggedInSource {
+                                    Task {
+                                        let count = await store.syncCloudPlaylists()
+                                        showToast(count > 0 ? "已同步 \(count) 个云端歌单" : "暂未拉取到云端歌单")
+                                    }
+                                } else {
+                                    Router.push(.musicSettings)
+                                }
+                            }
+                        )
+
+                        // Populate lower half with quick-pick recommendations / recents so Library is never an empty wasteland!
+                        if !fallbackTracks.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                CodaSectionHeader(
+                                    store.recents.isEmpty ? "热门推荐 · 轻点开听" : "最近听过",
+                                    showChevron: true,
+                                    onTapTitle: { subTab = .discover }
+                                )
+                                codaResponsiveTrackList(Array(fallbackTracks.prefix(8)))
+                            }
                         }
                     } else {
                         codaResponsiveTrackList(store.favorites)
@@ -672,19 +883,7 @@ extension MusicHomeView {
                                 .font(.system(size: 16, weight: .bold))
                                 .foregroundStyle(CodaTheme.fg(scheme))
                             Spacer()
-                            if store.hasAnyLoggedInSource {
-                                Button {
-                                    Task {
-                                        let count = await store.syncCloudPlaylists()
-                                        showToast(count > 0 ? "已同步 \(count) 个云端歌单" : "暂未获取到云端歌单")
-                                    }
-                                } label: {
-                                    Text(store.syncingCloudPlaylists ? "同步中…" : "立即同步")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(CodaTheme.accent)
-                                }
-                                .buttonStyle(.plain)
-                            } else {
+                            if !store.hasAnyLoggedInSource {
                                 Button("登录同步 ›") { Router.push(.musicSettings) }
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(CodaTheme.accent)
@@ -696,8 +895,8 @@ extension MusicHomeView {
                             Text(!q.isEmpty
                                 ? "未找到匹配「\(q)」的云端歌单"
                                 : (store.hasAnyLoggedInSource
-                                    ? (store.syncingCloudPlaylists ? "正在直连同步你的云端歌单…" : "点右上角「立即同步」拉取已登录账号的云端歌单")
-                                    : "在已安装的音乐插件中登录账号后自动同步云端歌单"))
+                                    ? (store.syncingCloudPlaylists ? "正在直连同步你的云端歌单…" : "点上方「同步云端歌单」拉取已登录账号歌单")
+                                    : "在音乐插件中登录账号后可自动同步云端歌单"))
                                 .font(.system(size: 13))
                                 .foregroundStyle(CodaTheme.secondary(scheme))
                                 .padding(.vertical, 8)
@@ -717,10 +916,23 @@ extension MusicHomeView {
                             .font(.system(size: 16, weight: .bold))
                             .foregroundStyle(CodaTheme.fg(scheme))
                         if filteredLocal.isEmpty {
-                            Text(!q.isEmpty ? "未找到匹配「\(q)」的本机歌单" : "暂无本机歌单，点右上角 + 新建，或在歌单/榜单页一键「克隆歌单」")
-                                .font(.system(size: 13))
-                                .foregroundStyle(CodaTheme.secondary(scheme))
-                                .padding(.vertical, 8)
+                            if q.isEmpty && filteredCloud.isEmpty {
+                                codaLibraryEmptyCard(
+                                    symbol: "music.note.list",
+                                    tint: CodaTheme.accent,
+                                    title: "暂无本机歌单",
+                                    subtitle: "可以新建专属本机歌单，或在「探索」中点开任意精选歌单/榜单并一键克隆",
+                                    primaryLabel: "新建本地歌单",
+                                    primaryAction: { showNewPlaylistAlert = true },
+                                    secondaryLabel: "去探索找歌单",
+                                    secondaryAction: { subTab = .charts }
+                                )
+                            } else {
+                                Text(!q.isEmpty ? "未找到匹配「\(q)」的本机歌单" : "点上方「新建歌单」，或在榜单/歌单页一键克隆")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(CodaTheme.secondary(scheme))
+                                    .padding(.vertical, 8)
+                            }
                         } else {
                             let cols = isWideLayout ? 2 : 1
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: cols), spacing: 10) {
@@ -732,21 +944,31 @@ extension MusicHomeView {
                     }
                 } else if librarySegment == 2 {
                     if store.nasTracks.isEmpty {
-                        VStack(spacing: 12) {
-                            emptyHint("尚未直连个人 NAS 曲库（支持 Navidrome / Emby / 飞牛音乐）")
-                            Button("添加个人 NAS 直连") { showAddNASSheet = true }
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(CodaTheme.onPrimaryCTA(scheme))
-                                .padding(.horizontal, 20)
-                                .frame(height: 40)
-                                .background(Capsule().fill(CodaTheme.primaryCTA(scheme)))
-                        }
+                        codaLibraryEmptyCard(
+                            symbol: "externaldrive.connected.to.line.below",
+                            tint: CodaTheme.rgb(0x6D6EFF),
+                            title: "尚未直连个人 NAS 曲库",
+                            subtitle: "纯客户端直连 Navidrome / Emby / 飞牛音乐，无损曲库随身畅听，密码仅保存在本机",
+                            primaryLabel: "添加个人 NAS 直连",
+                            primaryAction: { showAddNASSheet = true },
+                            secondaryLabel: "管理音乐设置",
+                            secondaryAction: { Router.push(.musicSettings) }
+                        )
                     } else {
                         codaResponsiveTrackList(store.nasTracks)
                     }
                 } else {
                     if store.recents.isEmpty {
-                        emptyHint("还没有听歌记录")
+                        codaLibraryEmptyCard(
+                            symbol: "clock.fill",
+                            tint: CodaTheme.rgb(0x00A8E8),
+                            title: "还没有听歌记录",
+                            subtitle: "播放任意歌曲后，这里会自动记录你的听歌历史，方便随时回听",
+                            primaryLabel: "去推荐听一首",
+                            primaryAction: { subTab = .discover },
+                            secondaryLabel: nil,
+                            secondaryAction: nil
+                        )
                     } else {
                         codaResponsiveTrackList(store.recents)
                     }
@@ -754,7 +976,7 @@ extension MusicHomeView {
             }
             .padding(.horizontal, pad)
             .padding(.top, 8)
-            .padding(.bottom, player.hasActiveSession ? 176 : 112)
+            .padding(.bottom, scrollBottomClearance)
         }
         .scrollIndicators(.hidden)
         .refreshable {
@@ -762,6 +984,123 @@ extension MusicHomeView {
                 _ = await store.syncCloudPlaylists()
             }
         }
+    }
+
+    private func codaLibraryCategoryTile(
+        title: String,
+        subtitle: String,
+        symbol: String,
+        tint: Color,
+        selected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let tileInset: CGFloat = 10
+        let iconRadius: CGFloat = 12
+        let outerRadius = CodaConcentric.outer(inner: iconRadius, inset: tileInset) // 22pt == 12 + 10
+        return Button(action: action) {
+            HStack(spacing: 11) {
+                ZStack {
+                    Color.clear
+                        .frame(width: 40, height: 40)
+                        .background(tint.opacity(selected ? 0.22 : 0.14))
+                        .codaConcentricClip(fallback: iconRadius)
+                    Image(systemName: symbol)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 14.5, weight: .bold))
+                        .foregroundStyle(CodaTheme.fg(scheme))
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(CodaTheme.secondary(scheme))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(tileInset)
+            .background(
+                RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
+                    .fill(selected ? CodaTheme.surface(scheme) : CodaTheme.subtleFill(scheme))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
+                            .strokeBorder(selected ? tint.opacity(0.55) : CodaTheme.divider(scheme), lineWidth: selected ? 1.2 : 0.6)
+                    )
+                    .shadow(color: selected ? .black.opacity(scheme == .dark ? 0.22 : 0.06) : .clear, radius: 8, y: 3)
+            )
+            .codaConcentricContainer(radius: outerRadius)
+        }
+        .buttonStyle(PressScale(scale: 0.97))
+    }
+
+    private func codaLibraryEmptyCard(
+        symbol: String,
+        tint: Color,
+        title: String,
+        subtitle: String,
+        primaryLabel: String,
+        primaryAction: @escaping () -> Void,
+        secondaryLabel: String?,
+        secondaryAction: (() -> Void)?
+    ) -> some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(tint.opacity(0.15))
+                    .frame(width: 58, height: 58)
+                Image(systemName: symbol)
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
+            VStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 16.5, weight: .bold))
+                    .foregroundStyle(CodaTheme.fg(scheme))
+                Text(subtitle)
+                    .font(.system(size: 13))
+                    .foregroundStyle(CodaTheme.secondary(scheme))
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+            }
+            HStack(spacing: 10) {
+                Button(action: primaryAction) {
+                    Text(primaryLabel)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(CodaTheme.onPrimaryCTA(scheme))
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(Capsule().fill(CodaTheme.primaryCTA(scheme)))
+                }
+                .buttonStyle(PressScale(scale: 0.96))
+
+                if let secondaryLabel, let secondaryAction {
+                    Button(action: secondaryAction) {
+                        Text(secondaryLabel)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(CodaTheme.fg(scheme))
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .background(Capsule().fill(CodaTheme.fill(scheme)))
+                    }
+                    .buttonStyle(PressScale(scale: 0.96))
+                }
+            }
+            .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 24)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 12)
+        .background(
+            // Exact bottom concentricity: 40pt capsule CTA (R=20) + 12pt inset == 32pt outer radius.
+            RoundedRectangle(cornerRadius: CodaConcentric.outerForCircle(diameter: 40, inset: 12), style: .continuous)
+                .fill(CodaTheme.subtleFill(scheme))
+                .overlay(
+                    RoundedRectangle(cornerRadius: CodaConcentric.outerForCircle(diameter: 40, inset: 12), style: .continuous)
+                        .strokeBorder(CodaTheme.divider(scheme), lineWidth: 0.6)
+                )
+        )
+        .codaConcentricContainer(radius: CodaConcentric.outerForCircle(diameter: 40, inset: 12))
     }
 
     @ViewBuilder
@@ -792,20 +1131,23 @@ extension MusicHomeView {
     }
 
     private func codaLibraryPlaylistRow(_ pl: MusicPlaylist, isLocal: Bool) -> some View {
-        Button { Router.push(.musicPlaylist(pl)) } label: {
+        let rowInset: CGFloat = 10
+        let coverRadius: CGFloat = 12
+        let outerRadius = CodaConcentric.outer(inner: coverRadius, inset: rowInset) // 22pt == 12 + 10
+        return Button { Router.push(.musicPlaylist(pl)) } label: {
             HStack(spacing: 12) {
                 ZStack {
-                    YMCoverImage(url: pl.displayCoverURL, corner: 12)
+                    YMCoverImage(url: pl.displayCoverURL, corner: coverRadius)
                         .frame(width: 56, height: 56)
                     if pl.playCountText == "红心" {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.black.opacity(0.28))
+                        Color.black.opacity(0.28)
                             .frame(width: 56, height: 56)
                         Image(systemName: "heart.fill")
                             .font(.system(size: 18, weight: .bold))
                             .foregroundStyle(.white)
                     }
                 }
+                .codaConcentricClip(fallback: coverRadius)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(pl.name)
                         .font(.system(size: 15, weight: .semibold))
@@ -829,15 +1171,16 @@ extension MusicHomeView {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(CodaTheme.tertiary(scheme))
             }
-            .padding(11)
+            .padding(rowInset)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
                     .fill(CodaTheme.subtleFill(scheme))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
                             .strokeBorder(CodaTheme.divider(scheme), lineWidth: 0.6)
                     )
             )
+            .codaConcentricContainer(radius: outerRadius)
         }
         .buttonStyle(PressScale(scale: 0.985))
     }
@@ -996,7 +1339,7 @@ extension MusicHomeView {
             }
             .padding(.horizontal, pad)
             .padding(.top, 8)
-            .padding(.bottom, player.hasActiveSession ? 176 : 112)
+            .padding(.bottom, scrollBottomClearance)
         }
     }
 

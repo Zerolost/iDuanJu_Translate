@@ -91,14 +91,14 @@ enum CodaTheme {
     }
 
     enum Radius {
-        static let rowArt: CGFloat = 8
-        static let smallCard: CGFloat = 12
-        static let shelfCover: CGFloat = 14
-        static let tile: CGFloat = 18
-        static let panel: CGFloat = 20
-        static let featured: CGFloat = 22
+        static let rowArt: CGFloat = 10
+        static let smallCard: CGFloat = 14
+        static let shelfCover: CGFloat = 18
+        static let tile: CGFloat = 16
+        static let panel: CGFloat = CodaConcentric.outer(inner: tile, inset: 12) // 28pt = 16 + 12
+        static let featured: CGFloat = CodaConcentric.outerForCircle(diameter: 32, inset: 10) // 26pt = 16 + 10
         static let sidebar: CGFloat = 24
-        static let iPadBar: CGFloat = 28
+        static let iPadBar: CGFloat = CodaConcentric.outer(inner: 12, inset: 10) // 22pt = 12 + 10
     }
 
     static func rgb(_ hex: UInt32) -> Color {
@@ -152,6 +152,82 @@ enum CodaTheme {
         case .qishui: return "sparkles"
         case .navidrome, .emby, .fnos: return "externaldrive.connected.to.line.below"
         case .plugin, .itunes: return "music.quarternote.3"
+        }
+    }
+}
+
+// MARK: - Concentric Continuous Corners (Apple HIG + Native iOS 26 ConcentricRectangle)
+
+/// Enforces the exact geometric concentric-corner law across all nested Music containers:
+///   R_outer = R_inner + inset   <=>   R_inner = max(minimum, R_outer - inset)
+/// On iOS 26+, pairs `.containerShape(...)` with native `ConcentricRectangle` continuous squircles;
+/// on iOS 16-18, falls back to the mathematically identical `.continuous` RoundedRectangle.
+enum CodaConcentric {
+    static func outer(inner: CGFloat, inset: CGFloat) -> CGFloat {
+        inner + inset
+    }
+
+    static func inner(outer: CGFloat, inset: CGFloat, minimum: CGFloat = 6) -> CGFloat {
+        max(minimum, outer - inset)
+    }
+
+    static func outerForCircle(diameter: CGFloat, inset: CGFloat) -> CGFloat {
+        diameter * 0.5 + inset
+    }
+}
+
+extension View {
+    /// Declares a continuous rounded-rectangle container boundary so nested iOS 26 `ConcentricRectangle`
+    /// children automatically share this container's exact curvature center.
+    @ViewBuilder
+    func codaConcentricContainer(radius: CGFloat) -> some View {
+        if #available(iOS 26.0, *) {
+            self.containerShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        } else {
+            self
+        }
+    }
+
+    /// Declares a continuous capsule container boundary for nested concentric items (e.g. mini-player bar).
+    @ViewBuilder
+    func codaConcentricCapsuleContainer() -> some View {
+        if #available(iOS 26.0, *) {
+            self.containerShape(Capsule(style: .continuous))
+        } else {
+            self
+        }
+    }
+
+    /// Clips content to native iOS 26 `ConcentricRectangle` when available, with exact continuous squircle fallback.
+    @ViewBuilder
+    func codaConcentricClip(fallback radius: CGFloat, isUniform: Bool = true) -> some View {
+        if #available(iOS 26.0, *) {
+            self.clipShape(ConcentricRectangle(corners: .concentric(minimum: .fixed(radius)), isUniform: isUniform))
+        } else {
+            self.clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        }
+    }
+
+    /// Draws an inward hairline border matching `codaConcentricClip`.
+    @ViewBuilder
+    func codaConcentricBorder<S: ShapeStyle>(
+        _ style: S,
+        lineWidth: CGFloat = 0.6,
+        fallback radius: CGFloat,
+        isUniform: Bool = true
+    ) -> some View {
+        if #available(iOS 26.0, *) {
+            let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(radius)), isUniform: isUniform)
+            self.overlay(
+                shape
+                    .stroke(style, lineWidth: lineWidth * 2)
+                    .clipShape(shape)
+            )
+        } else {
+            self.overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(style, lineWidth: lineWidth)
+            )
         }
     }
 }
@@ -506,22 +582,23 @@ struct CodaFeaturedCard: View {
                 }
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(isMix ? 0.14 : 0.45), radius: 4)
-                .padding(.top, 15)
+                .padding(.top, 17)
                 .padding(.leading, 16)
             }
             .overlay(alignment: .topTrailing) {
                 if let onPlay {
+                    // Exact concentricity: 32pt circle (R=16) + 10pt inset == 26pt outer featured radius.
                     Button(action: onPlay) {
                         Image(systemName: "play.fill")
-                            .font(.system(size: 12.5, weight: .bold))
+                            .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(primaryTint)
                             .offset(x: 1)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 32, height: 32)
                             .background(Circle().fill(Color.white.opacity(0.94)))
                             .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
                     }
                     .buttonStyle(PressScale(scale: 0.92))
-                    .padding(11)
+                    .padding(10)
                 }
             }
             .foregroundStyle(.white)
@@ -531,6 +608,7 @@ struct CodaFeaturedCard: View {
                 RoundedRectangle(cornerRadius: CodaTheme.Radius.featured, style: .continuous)
                     .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
             )
+            .codaConcentricContainer(radius: CodaTheme.Radius.featured)
             .shadow(color: primaryTint.opacity(0.24), radius: 14, y: 7)
         }
         .buttonStyle(PressScale(scale: 0.975))
@@ -549,19 +627,24 @@ struct CodaFeaturedCard: View {
                     endPoint: .bottomTrailing
                 )
                 if !url.isEmpty {
+                    let coverH = height * 0.74
                     // Mirrored blurred continuation below artwork (Coda signature cover melt)
                     YMCoverImage(url: url, corner: 0)
-                        .frame(width: width, height: width)
-                        .blur(radius: 22)
-                        .scaleEffect(x: 1.4, y: -1.4)
-                        .offset(y: width * 0.56)
+                        .scaledToFill()
+                        .frame(width: width, height: coverH)
+                        .clipped()
+                        .blur(radius: 24)
+                        .scaleEffect(x: 1.35, y: -1.35)
+                        .offset(y: coverH * 0.62)
                     YMCoverImage(url: url, corner: 0)
-                        .frame(width: width, height: width)
+                        .scaledToFill()
+                        .frame(width: width, height: coverH)
+                        .clipped()
                         .mask(
                             LinearGradient(
                                 stops: [
                                     .init(color: .black, location: 0.0),
-                                    .init(color: .black, location: 0.72),
+                                    .init(color: .black, location: 0.76),
                                     .init(color: .clear, location: 1.0),
                                 ],
                                 startPoint: .top,
@@ -576,13 +659,14 @@ struct CodaFeaturedCard: View {
                         .init(color: .black.opacity(0.14), location: 0.22),
                         .init(color: .clear, location: 0.36),
                         .init(color: .clear, location: 0.50),
-                        .init(color: .black.opacity(0.58), location: 1.0),
+                        .init(color: .black.opacity(0.62), location: 1.0),
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
             }
             .frame(width: width, height: height, alignment: .top)
+            .clipped()
         }
     }
 }
@@ -663,11 +747,11 @@ struct CodaListeningModeCard: View {
             }
             .frame(maxWidth: flexibleWidth ? .infinity : nil)
             .frame(width: flexibleWidth ? nil : side, height: side)
-            .clipShape(shape)
+            .codaConcentricClip(fallback: CodaTheme.Radius.tile)
+            .codaConcentricBorder(Color.white.opacity(0.18), lineWidth: 0.5, fallback: CodaTheme.Radius.tile)
             .overlay {
-                shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
                 if isCurrent {
-                    RoundedRectangle(cornerRadius: CodaTheme.Radius.tile - 3, style: .continuous)
+                    RoundedRectangle(cornerRadius: CodaConcentric.inner(outer: CodaTheme.Radius.tile, inset: 3), style: .continuous)
                         .strokeBorder(Color.white.opacity(0.92), lineWidth: 1.5)
                         .padding(3)
                 }
@@ -792,7 +876,7 @@ struct CodaCoverFlowStage: View {
     var body: some View {
         let count = tracks.count
         GeometryReader { geo in
-            let side = max(148, min(geo.size.height * 0.56, geo.size.width * 0.44, 290))
+            let side = max(196, min(geo.size.height * 0.66, geo.size.width * 0.62, 310))
             let dragStep = max(60, side * 0.42)
             let livePos = count == 0
                 ? 0.0

@@ -673,7 +673,10 @@ struct MusicDailyRecView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                // Coda Flowing Gradient Daily Hero Banner
+                // Coda Flowing Gradient Daily Hero Banner (concentric: outer 28pt == calendar tile 14pt + 14pt inset)
+                let heroInset: CGFloat = 14
+                let calendarRadius: CGFloat = 14
+                let heroRadius = CodaConcentric.outer(inner: calendarRadius, inset: heroInset) // 28pt
                 HStack(spacing: 16) {
                     VStack(spacing: 2) {
                         Text("\(monthNum)月")
@@ -687,7 +690,8 @@ struct MusicDailyRecView: View {
                             .foregroundStyle(.white.opacity(0.80))
                     }
                     .frame(width: 74, height: 86)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.18)))
+                    .background(Color.white.opacity(0.18))
+                    .codaConcentricClip(fallback: calendarRadius)
 
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
@@ -712,11 +716,12 @@ struct MusicDailyRecView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(18)
+                .padding(heroInset)
                 .background(
                     CodaFlowingGradient(palette: CodaTheme.limeMixPalette, variant: 0)
-                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: heroRadius, style: .continuous))
                 )
+                .codaConcentricContainer(radius: heroRadius)
                 .shadow(color: CodaTheme.accentDeep.opacity(0.25), radius: 14, y: 6)
                 .padding(.horizontal, pad)
                 .padding(.top, 8)
