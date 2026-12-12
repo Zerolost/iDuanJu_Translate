@@ -116,11 +116,7 @@ struct MusicMiniPlayerBar: View {
         .padding(.leading, 8)
         .padding(.trailing, 8)
         .frame(height: 56)
-        .background(
-            Capsule(style: .continuous)
-                .fill(scheme == .dark ? Color(red: 0.10, green: 0.10, blue: 0.13).opacity(0.72) : Color.white.opacity(0.84))
-        )
-        .codaGlassSurface(Capsule(style: .continuous))
+        .ymDockSurface(Capsule(style: .continuous))
         .codaConcentricCapsuleContainer()
         .musicContinuityMatch("music.container", in: playerNS)
         .offset(x: reduceMotion ? 0 : dragX)
@@ -688,10 +684,12 @@ struct MusicNowPlayingView: View {
     // MARK: - 3. iPhone & iPad Portrait Stage (Coda Morphing Artwork <-> Full-Height Lyrics / Queue)
 
     private func codaPhonePortraitStage(track: MusicTrack, size: CGSize) -> some View {
-        let horizontalInset: CGFloat = 24
-        let contentW = min(size.width - horizontalInset * 2, 420)
-        // Reserve ~395pt for grabber + metadata + scrubber + transport + volume + utility row so artwork fills the upper half generously like Coda/Apple Music
-        let coverSide = max(220, min(contentW, size.height - 405))
+        let isShort = size.height < 640
+        let horizontalInset: CGFloat = size.width >= 560 ? 32 : 24
+        let contentW = min(size.width - horizontalInset * 2, size.width >= 560 ? 460 : 420)
+        // Adapt cover size & vertical rhythm for both standard phones, short folded screens (iPhone Duo 466×678),
+        // and medium portrait screens (iPhone Duo unfolded 669×951).
+        let coverSide = max(isShort ? 168 : 220, min(contentW, size.height - (isShort ? 344 : 405)))
 
         return VStack(spacing: 0) {
             // Centered Top Grabber Handle
@@ -756,11 +754,11 @@ struct MusicNowPlayingView: View {
                 switch portraitPanel {
                 case .artwork:
                     VStack {
-                        Spacer(minLength: 10)
-                        YMCoverImage(url: track.coverURL, corner: 24)
+                        Spacer(minLength: isShort ? 4 : 10)
+                        YMCoverImage(url: track.coverURL, corner: isShort ? 20 : 24)
                             .frame(width: coverSide, height: coverSide)
-                            .codaConcentricClip(fallback: 24)
-                            .codaConcentricBorder(Color.white.opacity(0.14), lineWidth: 0.6, fallback: 24)
+                            .codaConcentricClip(fallback: isShort ? 20 : 24)
+                            .codaConcentricBorder(Color.white.opacity(0.14), lineWidth: 0.6, fallback: isShort ? 20 : 24)
                             .shadow(
                                 color: .black.opacity(player.isPlaying ? 0.46 : 0.24),
                                 radius: player.isPlaying ? 30 : 14,
@@ -774,7 +772,7 @@ struct MusicNowPlayingView: View {
                                     portraitPanel = .lyrics
                                 }
                             }
-                        Spacer(minLength: 16)
+                        Spacer(minLength: isShort ? 6 : 16)
                     }
                 case .lyrics:
                     NowPlayingLyricsStage(
@@ -816,20 +814,20 @@ struct MusicNowPlayingView: View {
                                 .lineLimit(1)
                         }
                     }
-                    .padding(.bottom, 18)
+                    .padding(.bottom, isShort ? 10 : 18)
                 }
 
                 // Scrubber + Centered Lossless/Hi-Res Quality Capsule
                 codaScrubberWithQuality(track: track)
-                    .padding(.bottom, 22)
+                    .padding(.bottom, isShort ? 12 : 22)
 
                 // Unboxed Clean Coda 5-Button Transport Controls
-                codaTransportRow(playSize: 40, skipSize: 28, auxSize: 17)
-                    .padding(.bottom, 22)
+                codaTransportRow(playSize: isShort ? 36 : 40, skipSize: isShort ? 24 : 28, auxSize: 17)
+                    .padding(.bottom, isShort ? 12 : 22)
 
                 // System Volume Bar (Coda / Apple Music signature)
                 CodaSystemVolumeBar()
-                    .padding(.bottom, 14)
+                    .padding(.bottom, isShort ? 8 : 14)
 
                 // Bottom Utility Bar (strictly fixed 44pt height so AVRoutePickerView can NEVER expand vertically!)
                 HStack(spacing: 0) {

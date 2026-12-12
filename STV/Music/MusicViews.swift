@@ -84,6 +84,10 @@ struct MusicHomeView: View {
     var pad: CGFloat { layout.useRail ? 24 : 20 }
     var isWideLayout: Bool { layout.useRail && layout.width >= 760 }
     var mainContentWidth: CGFloat { max(320, layout.width - railInset) }
+    /// Medium/unfolded canvas (e.g. iPhone Duo unfolded 669pt portrait, iPad mini/Split View).
+    var isMediumOrWide: Bool { mainContentWidth >= 580 }
+    /// Compact-height viewport (e.g. iPhone Duo folded 466×678pt outer display, iPhone SE).
+    var isShortViewport: Bool { !isWideLayout && layout.height < 740 }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -260,10 +264,11 @@ struct MusicHomeView: View {
 
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(subTab.rawValue)
-                        .font(.system(size: 28, weight: .bold))
+                        .font(.system(size: mainContentWidth >= 960 ? 28 : 24, weight: .bold))
                         .foregroundStyle(CodaTheme.fg(scheme))
                         .lineLimit(1)
-                    if !catalogSources.isEmpty && mainContentWidth >= 860 {
+                        .fixedSize(horizontal: true, vertical: false)
+                    if !catalogSources.isEmpty && mainContentWidth >= 980 {
                         HStack(spacing: 4) {
                             Circle()
                                 .fill(CodaTheme.accent)
@@ -275,10 +280,12 @@ struct MusicHomeView: View {
                         .padding(.horizontal, 8)
                         .frame(height: 22)
                         .background(Capsule().fill(CodaTheme.fill(scheme)))
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                 }
+                .layoutPriority(2)
 
-                // Centered Coda segmented capsule
+                // Centered Coda segmented capsule (never truncates tab labels on unfolded Duo / Split View)
                 HStack(spacing: 4) {
                     ForEach(SubTab.allCases, id: \.self) { tab in
                         let selected = subTab == tab
@@ -294,8 +301,10 @@ struct MusicHomeView: View {
                                 Text(tab.rawValue)
                                     .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
                                     .foregroundStyle(selected ? CodaTheme.fg(scheme) : CodaTheme.secondary(scheme))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
-                            .padding(.horizontal, 13)
+                            .padding(.horizontal, mainContentWidth >= 960 ? 13 : 10)
                             .frame(height: 32)
                             .background(
                                 Capsule()
@@ -312,13 +321,16 @@ struct MusicHomeView: View {
                         .fill(CodaTheme.fill(scheme))
                         .overlay(Capsule().strokeBorder(CodaTheme.divider(scheme), lineWidth: 0.5))
                 )
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
                 .padding(.leading, 4)
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 6)
 
                 // Compact music-only search field (distinct from host top-left global search orb)
                 codaSearchField(compact: true)
-                    .frame(minWidth: 138, maxWidth: mainContentWidth >= 1060 ? 280 : 210)
+                    .frame(minWidth: 112, maxWidth: mainContentWidth >= 1060 ? 280 : 188)
+                    .layoutPriority(0)
 
                 // Quick Favorites shortcut
                 Button {
@@ -374,6 +386,13 @@ struct MusicHomeView: View {
     }
 
     private var compactColumnShell: some View {
+        activeSubTabContent
+            .liquidTopBar {
+                compactHeaderBar
+            }
+    }
+
+    private var compactHeaderBar: some View {
         VStack(spacing: 0) {
             // Clean Coda iPhone Top Bar: Bold Title + Settings button
             HStack(spacing: 10) {
@@ -389,7 +408,7 @@ struct MusicHomeView: View {
                 }
 
                 Text(subTab.rawValue)
-                    .font(.system(size: 28, weight: .bold))
+                    .font(.system(size: isShortViewport ? 24 : 28, weight: .bold))
                     .foregroundStyle(CodaTheme.fg(scheme))
 
                 Spacer(minLength: 8)
@@ -406,7 +425,7 @@ struct MusicHomeView: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(CodaTheme.accent)
                             .frame(width: 36, height: 36)
-                            .background(Circle().fill(CodaTheme.fill(scheme)))
+                            .ymControlSurface(Circle(), floating: true)
                     }
                     .buttonStyle(PressScale(scale: 0.92))
                     .accessibilityLabel("今日乐签")
@@ -417,16 +436,16 @@ struct MusicHomeView: View {
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(CodaTheme.accent)
                         .frame(width: 36, height: 36)
-                        .background(Circle().fill(CodaTheme.fill(scheme)))
+                        .ymControlSurface(Circle(), floating: true)
                 }
                 .buttonStyle(PressScale(scale: 0.92))
                 .accessibilityLabel("音乐与音源设置")
             }
             .padding(.horizontal, pad)
-            .padding(.top, isRootTab ? 8 : 6)
-            .padding(.bottom, 10)
+            .padding(.top, isShortViewport ? 4 : (isRootTab ? 8 : 6))
+            .padding(.bottom, isShortViewport ? 6 : 10)
 
-            // Sleek Coda pill switcher (zero doodle scribble circles)
+            // Sleek Coda Liquid Glass pill switcher (stays crisp over scrolled artwork under liquidTopBar)
             HStack(spacing: 6) {
                 ForEach(SubTab.allCases, id: \.self) { tab in
                     let selected = subTab == tab
@@ -438,66 +457,26 @@ struct MusicHomeView: View {
                         HStack(spacing: 5) {
                             Image(systemName: tab.icon)
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(selected ? CodaTheme.accent : CodaTheme.secondary(scheme))
+                                .foregroundStyle(selected ? CodaTheme.accent : CodaTheme.fg(scheme).opacity(0.72))
                             Text(tab.rawValue)
                                 .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
-                                .foregroundStyle(selected ? CodaTheme.fg(scheme) : CodaTheme.secondary(scheme))
+                                .foregroundStyle(selected ? CodaTheme.fg(scheme) : CodaTheme.fg(scheme).opacity(0.76))
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: 34)
                         .background(
                             Capsule()
                                 .fill(selected ? CodaTheme.surface(scheme) : Color.clear)
-                                .shadow(color: selected ? .black.opacity(scheme == .dark ? 0.30 : 0.08) : .clear, radius: 5, y: 2)
+                                .shadow(color: selected ? .black.opacity(scheme == .dark ? 0.30 : 0.10) : .clear, radius: 5, y: 2)
                         )
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(3)
-            .background(Capsule().fill(CodaTheme.fill(scheme)))
+            .ymDockSurface(Capsule(style: .continuous))
             .padding(.horizontal, pad)
             .padding(.bottom, 8)
-
-            activeSubTabContent
-                .clipped()
-                .overlay(alignment: .top) {
-                    if subTab != .archive {
-                        LinearGradient(
-                            colors: [CodaTheme.canvas(scheme), CodaTheme.canvas(scheme).opacity(0)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: 14)
-                        .allowsHitTesting(false)
-                    }
-                }
-        }
-        .overlay(alignment: .bottom) {
-            // Opaque bottom veil below the floating tab/mini bars eliminates card bleed under the pill bar
-            // and dissolves scrolling headings cleanly before they reach the mini-player's top shoulder.
-            let hasMini = player.shouldShowGlobalMiniBar
-            LinearGradient(
-                stops: hasMini
-                    ? [
-                        .init(color: CodaTheme.canvas(scheme).opacity(0.0), location: 0.0),
-                        .init(color: CodaTheme.canvas(scheme).opacity(0.84), location: 0.24),
-                        .init(color: CodaTheme.canvas(scheme).opacity(0.98), location: 0.42),
-                        .init(color: CodaTheme.canvas(scheme).opacity(1.0), location: 0.54),
-                        .init(color: CodaTheme.canvas(scheme).opacity(1.0), location: 1.0),
-                    ]
-                    : [
-                        .init(color: CodaTheme.canvas(scheme).opacity(0.0), location: 0.0),
-                        .init(color: CodaTheme.canvas(scheme).opacity(0.92), location: 0.28),
-                        .init(color: CodaTheme.canvas(scheme).opacity(1.0), location: 0.42),
-                        .init(color: CodaTheme.canvas(scheme).opacity(1.0), location: 1.0),
-                    ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: hasMini ? 204 : 122)
-            .ignoresSafeArea(edges: .bottom)
-            .allowsHitTesting(false)
         }
     }
 
@@ -621,7 +600,7 @@ struct MusicHomeView: View {
 
     var discoverScroll: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: isShortViewport ? 18 : 26) {
                 if !isWideLayout && (!catalogSources.isEmpty || !store.nasConfigs.isEmpty) {
                     codaSearchField(compact: false)
                         .padding(.horizontal, pad)
@@ -690,8 +669,8 @@ struct MusicHomeView: View {
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 14) {
-                                let cardW: CGFloat = isWideLayout ? 232 : 206
-                                let cardH: CGFloat = isWideLayout ? 308 : 276
+                                let cardW: CGFloat = isWideLayout ? 232 : (isShortViewport ? 184 : 206)
+                                let cardH: CGFloat = isWideLayout ? 308 : (isShortViewport ? 216 : 276)
                                 let dailyCover = dailyTracks.first?.coverURL ?? heroTracks.first?.coverURL ?? ""
                                 let dailyDesc = dailyTracks.prefix(3).map(\.title).joined(separator: "、")
 
@@ -824,6 +803,10 @@ struct MusicHomeView: View {
                                     let targetCols: CGFloat = avail >= 860 ? 3 : 2
                                     return floor((avail - colSpacing * (targetCols - 1)) / targetCols)
                                 }
+                                if isMediumOrWide {
+                                    // Unfolded Duo portrait (669pt): fit 2 balanced full columns cleanly.
+                                    return floor((avail - colSpacing) / 2)
+                                }
                                 return max(258, min(306, avail - 62))
                             }()
                             let capped = Array(recSongs.prefix(15))
@@ -886,7 +869,8 @@ struct MusicHomeView: View {
                                 // Size tiles so 3 full vibrant columns + a clear ~55% peek of column 4 show cleanly
                                 // inside the concentric rounded card (R_outer 28 = R_inner 16 + inset 12).
                                 let cardW = max(300, mainContentWidth - pad * 2)
-                                let tileSide = max(86, min(102, floor((cardW - moodInset - 30) / 3.45)))
+                                let visibleCols: CGFloat = isMediumOrWide ? 5.45 : 3.45
+                                let tileSide = max(86, min(104, floor((cardW - moodInset - (ceil(visibleCols) - 1) * 10) / visibleCols)))
                                 let pairs = stride(from: 0, to: moods.count, by: 2).map {
                                     Array(moods[$0..<min($0 + 2, moods.count)])
                                 }
@@ -980,12 +964,12 @@ struct MusicHomeView: View {
                             CodaSectionHeader("排行榜", showChevron: true, onTapTitle: { subTab = .charts })
                                 .padding(.horizontal, pad)
 
-                            let gridCols = isWideLayout ? (mainContentWidth >= 1120 ? 3 : 2) : 1
+                            let gridCols = mainContentWidth >= 1120 ? 3 : (isMediumOrWide ? 2 : 1)
                             LazyVGrid(
                                 columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: gridCols),
                                 spacing: 14
                             ) {
-                                ForEach(visibleCharts.prefix(isWideLayout ? 6 : 2)) { c in
+                                ForEach(visibleCharts.prefix(isMediumOrWide ? 6 : 2)) { c in
                                     chartCard(c)
                                 }
                             }

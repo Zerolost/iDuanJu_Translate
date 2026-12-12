@@ -140,7 +140,9 @@ extension MusicHomeView {
                                 CodaSectionHeader("精选歌单", subtitle: "发现高赞主题歌单")
                                 let gridCols: [GridItem] = isWideLayout
                                     ? [GridItem(.adaptive(minimum: 156, maximum: 186), spacing: 16)]
-                                    : [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+                                    : (isMediumOrWide
+                                        ? Array(repeating: GridItem(.flexible(), spacing: 14), count: 3)
+                                        : [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)])
                                 LazyVGrid(columns: gridCols, spacing: 20) {
                                     ForEach(shownPlaylists) { pl in
                                         codaExplorePlaylistGridCard(pl)
@@ -150,7 +152,7 @@ extension MusicHomeView {
                         } else if !shownCharts.isEmpty {
                             VStack(alignment: .leading, spacing: 14) {
                                 CodaSectionHeader("全部榜单速览")
-                                let cols = isWideLayout ? (mainContentWidth >= 1120 ? 3 : 2) : 1
+                                let cols = mainContentWidth >= 1120 ? 3 : (isMediumOrWide ? 2 : 1)
                                 LazyVGrid(
                                     columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: cols),
                                     spacing: 14
@@ -494,7 +496,10 @@ extension MusicHomeView {
                     }
                 )
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: isWideLayout ? 380 : 350, maxHeight: isWideLayout ? 480 : 450)
+                .frame(
+                    minHeight: isShortViewport ? 180 : (isWideLayout ? 380 : 330),
+                    maxHeight: isShortViewport ? 250 : (isWideLayout ? 480 : 440)
+                )
 
                 VStack(spacing: 6) {
                     Text(current.title)
@@ -600,9 +605,9 @@ extension MusicHomeView {
                     .buttonStyle(PressScale(scale: 0.94))
                 }
                 .padding(.horizontal, pad + 8)
-                .padding(.top, 14)
+                .padding(.top, isShortViewport ? 8 : 14)
 
-                Spacer(minLength: 10)
+                Spacer(minLength: isShortViewport ? 4 : 10)
 
                 // Tactile Cover Thumbnail Strip synced with 3D Cover Flow (fills bottom cleanly & enables 1-tap jumps)
                 ScrollViewReader { stripProxy in
@@ -610,6 +615,8 @@ extension MusicHomeView {
                         HStack(spacing: 10) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                                 let selected = idx == ci
+                                let activeThumb: CGFloat = isShortViewport ? 46 : 58
+                                let restThumb: CGFloat = isShortViewport ? 38 : 48
                                 Button {
                                     withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.80)) {
                                         archiveFocus = Double(idx)
@@ -617,10 +624,10 @@ extension MusicHomeView {
                                     }
                                     DS.tick()
                                 } label: {
-                                    YMCoverImage(url: item.coverURL, corner: 10)
-                                        .frame(width: selected ? 58 : 48, height: selected ? 58 : 48)
+                                    YMCoverImage(url: item.coverURL, corner: isShortViewport ? 8 : 10)
+                                        .frame(width: selected ? activeThumb : restThumb, height: selected ? activeThumb : restThumb)
                                         .overlay(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            RoundedRectangle(cornerRadius: isShortViewport ? 8 : 10, style: .continuous)
                                                 .strokeBorder(selected ? CodaTheme.accent : CodaTheme.divider(scheme), lineWidth: selected ? 2.0 : 0.6)
                                         )
                                         .opacity(selected ? 1.0 : 0.62)
@@ -631,7 +638,7 @@ extension MusicHomeView {
                             }
                         }
                         .padding(.horizontal, pad)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, isShortViewport ? 2 : 6)
                     }
                     .onChange(of: ci) { nextIdx in
                         withAnimation(.easeOut(duration: 0.22)) {
@@ -901,7 +908,7 @@ extension MusicHomeView {
                                 .foregroundStyle(CodaTheme.secondary(scheme))
                                 .padding(.vertical, 8)
                         } else {
-                            let cols = isWideLayout ? 2 : 1
+                            let cols = isMediumOrWide ? 2 : 1
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: cols), spacing: 10) {
                                 ForEach(filteredCloud) { pl in
                                     codaLibraryPlaylistRow(pl, isLocal: false)
@@ -934,7 +941,7 @@ extension MusicHomeView {
                                     .padding(.vertical, 8)
                             }
                         } else {
-                            let cols = isWideLayout ? 2 : 1
+                            let cols = isMediumOrWide ? 2 : 1
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: cols), spacing: 10) {
                                 ForEach(filteredLocal) { pl in
                                     codaLibraryPlaylistRow(pl, isLocal: true)
@@ -1105,7 +1112,7 @@ extension MusicHomeView {
 
     @ViewBuilder
     private func codaResponsiveTrackList(_ tracks: [MusicTrack]) -> some View {
-        if isWideLayout && layout.width >= 860 {
+        if mainContentWidth >= 640 {
             LazyVGrid(
                 columns: [
                     GridItem(.flexible(), spacing: 28),

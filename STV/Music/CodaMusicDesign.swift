@@ -345,12 +345,13 @@ struct CodaPlayingEqualizer: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 2.0) {
-            bar(minRatio: 0.24, maxRatio: 0.88, duration: 0.44)
-            bar(minRatio: 0.34, maxRatio: 1.00, duration: 0.35)
-            bar(minRatio: 0.22, maxRatio: 0.76, duration: 0.50)
-            bar(minRatio: 0.30, maxRatio: 0.94, duration: 0.40)
+            bar(minRatio: 0.24, maxRatio: 0.88, restRatio: 0.42, duration: 0.44)
+            bar(minRatio: 0.34, maxRatio: 1.00, restRatio: 0.78, duration: 0.35)
+            bar(minRatio: 0.22, maxRatio: 0.76, restRatio: 0.56, duration: 0.50)
+            bar(minRatio: 0.30, maxRatio: 0.94, restRatio: 0.34, duration: 0.40)
         }
         .frame(width: 16, height: height, alignment: .bottom)
+        .opacity(active ? 1.0 : 0.62)
         .onAppear {
             guard active && !reduceMotion else { return }
             phase = true
@@ -360,13 +361,13 @@ struct CodaPlayingEqualizer: View {
         }
     }
 
-    private func bar(minRatio: CGFloat, maxRatio: CGFloat, duration: Double) -> some View {
+    private func bar(minRatio: CGFloat, maxRatio: CGFloat, restRatio: CGFloat, duration: Double) -> some View {
         let ratio: CGFloat = (active && !reduceMotion)
             ? (phase ? maxRatio : minRatio)
-            : (active ? 0.62 : 0.22)
+            : restRatio
         return RoundedRectangle(cornerRadius: 1.0, style: .continuous)
             .fill(color)
-            .frame(width: 2.5, height: max(3, height * ratio))
+            .frame(width: 2.5, height: max(3.5, height * ratio))
             .animation(
                 active && !reduceMotion
                     ? .easeInOut(duration: duration).repeatForever(autoreverses: true)
@@ -876,7 +877,7 @@ struct CodaCoverFlowStage: View {
     var body: some View {
         let count = tracks.count
         GeometryReader { geo in
-            let side = max(196, min(geo.size.height * 0.66, geo.size.width * 0.62, 310))
+            let side = max(132, min(geo.size.height * 0.66, geo.size.width * 0.62, 310))
             let dragStep = max(60, side * 0.42)
             let livePos = count == 0
                 ? 0.0
