@@ -328,6 +328,195 @@ final class MangaTranslationUITests: XCTestCase {
     screenshot("translation-settings-explicit-save")
   }
 
+  private func jumpToSettingsGroup(_ group: String) {
+    tap("translation.settings.groups")
+    tap("translation.settings.jump.\(group)")
+  }
+
+  private func tapSegment(_ title: String, in identifier: String) {
+    let picker: XCUIElement = app.segmentedControls[identifier].firstMatch
+    XCTAssertTrue(picker.waitForExistence(timeout: 10), identifier)
+    let option: XCUIElement = picker.buttons[title]
+    XCTAssertTrue(option.exists, title)
+    option.tap()
+  }
+
+  private func segmentIsSelected(_ title: String, in identifier: String) -> Bool {
+    let picker: XCUIElement = app.segmentedControls[identifier].firstMatch
+    return picker.buttons[title].isSelected
+  }
+
+  private func addRoleTestModel(_ modelID: String, imageInput: Bool = false, audioOutput: Bool = false) {
+    let manual: XCUIElement = element("translation.models.manualID")
+    replaceText(manual, with: modelID, in: "translation.models.scroll")
+    manual.typeText(XCUIKeyboardKey.return.rawValue)
+    tap("translation.models.manualAdd", in: "translation.models.scroll")
+    tap("translation.models.settings.\(modelID)", in: "translation.models.scroll")
+    let capabilitySettings: [(String, Bool)] = [
+      ("translation.modelDetail.imageInput", imageInput),
+      ("translation.modelDetail.audioOutput", audioOutput)
+    ]
+    for (identifier, enabled) in capabilitySettings {
+      let toggle: XCUIElement = app.switches[identifier].firstMatch
+      XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+      scrollTo(toggle, in: "translation.modelDetail.scroll")
+      if toggle.value as? String != (enabled ? "1" : "0") { toggle.tap() }
+    }
+    tap("translation.modelDetail.save")
+  }
+
+  func testTranslationRoleSelectorsStayDraftUntilExplicitSave() {
+    continueAfterFailure = false
+    launchApp()
+    openTranslationSettings()
+    jumpToSettingsGroup("models")
+    XCTAssertTrue(element("translation.settings.sharedServiceNotice").waitForExistence(timeout: 10))
+    tap("translation.models.open")
+    let modelSettings: XCUIElement = element("translation.models.settings.gpt-4o-mini")
+    XCTAssertTrue(modelSettings.waitForExistence(timeout: 10))
+    modelSettings.tap()
+    let imageInput: XCUIElement = app.switches["translation.modelDetail.imageInput"].firstMatch
+    XCTAssertTrue(imageInput.waitForExistence(timeout: 10))
+    reveal(imageInput, in: "translation.modelDetail.scroll")
+    if imageInput.value as? String != "1" { imageInput.tap() }
+    let audioOutput: XCUIElement = app.switches["translation.modelDetail.audioOutput"].firstMatch
+    reveal(audioOutput, in: "translation.modelDetail.scroll")
+    if audioOutput.value as? String != "1" { audioOutput.tap() }
+    tap("translation.modelDetail.save")
+    addRoleTestModel("translation-text-only")
+    tap("translation.models.done")
+    tap("translation.settings.save")
+
+    let readerButton: XCUIElement = element("manga.translation")
+    XCTAssertTrue(readerButton.waitForExistence(timeout: 10))
+    readerButton.press(forDuration: 0.8)
+    jumpToSettingsGroup("models")
+    let textModel: XCUIElement = element("translation.settings.textModel")
+    let visionModel: XCUIElement = element("translation.settings.visionModel")
+    let speechModel: XCUIElement = element("translation.settings.speechModel")
+    XCTAssertTrue(textModel.waitForExistence(timeout: 10))
+    XCTAssertTrue(visionModel.exists)
+    XCTAssertTrue(speechModel.exists)
+    XCTAssertTrue(element("translation.settings.capabilityNotice").exists)
+    XCTAssertTrue(element("translation.settings.speechVoice").exists)
+    XCTAssertEqual(visionModel.value as? String, "未配置（本机 OCR）")
+    XCTAssertEqual(speechModel.value as? String, "系统朗读")
+    visionModel.tap()
+    let visionOption: XCUIElement = element("translation.settings.visionModel.option.gpt-4o-mini")
+    XCTAssertTrue(visionOption.waitForExistence(timeout: 5))
+    XCTAssertFalse(element("translation.settings.visionModel.option.translation-text-only").exists)
+    visionOption.tap()
+    speechModel.tap()
+    let speechOption: XCUIElement = element("translation.settings.speechModel.option.gpt-4o-mini")
+    XCTAssertTrue(speechOption.waitForExistence(timeout: 5))
+    XCTAssertFalse(element("translation.settings.speechModel.option.translation-text-only").exists)
+    speechOption.tap()
+    XCTAssertEqual(visionModel.value as? String, "gpt-4o-mini")
+    XCTAssertEqual(speechModel.value as? String, "gpt-4o-mini")
+    tap("translation.settings.close")
+
+    readerButton.press(forDuration: 0.8)
+    jumpToSettingsGroup("models")
+    XCTAssertTrue(element("translation.settings.visionModel").waitForExistence(timeout: 10))
+    XCTAssertEqual(element("translation.settings.visionModel").value as? String, "未配置（本机 OCR）")
+    XCTAssertEqual(element("translation.settings.speechModel").value as? String, "系统朗读")
+    let reopenedVision: XCUIElement = element("translation.settings.visionModel")
+    let reopenedSpeech: XCUIElement = element("translation.settings.speechModel")
+    reopenedVision.tap()
+    element("translation.settings.visionModel.option.gpt-4o-mini").tap()
+    reopenedSpeech.tap()
+    element("translation.settings.speechModel.option.gpt-4o-mini").tap()
+    tap("translation.settings.save")
+
+    readerButton.press(forDuration: 0.8)
+    jumpToSettingsGroup("models")
+    XCTAssertTrue(element("translation.settings.visionModel").waitForExistence(timeout: 10))
+    XCTAssertEqual(element("translation.settings.visionModel").value as? String, "gpt-4o-mini")
+    XCTAssertEqual(element("translation.settings.speechModel").value as? String, "gpt-4o-mini")
+    screenshot("translation-settings-model-roles-saved")
+  }
+
+  func testMultimodalOptionsRemainDraftAndPersistOnlyAfterSave() {
+    continueAfterFailure = false
+    launchApp()
+    openTranslationSettings()
+    jumpToSettingsGroup("manga")
+    let localMode: XCUIElement = element("translation.settings.mangaMode.localOCR")
+    XCTAssertTrue(localMode.waitForExistence(timeout: 10))
+    XCTAssertTrue(localMode.isSelected)
+    tapSegment("视觉＋文本", in: "translation.settings.mangaMode")
+    XCTAssertTrue(element("translation.settings.visionCostWarning").waitForExistence(timeout: 5))
+    XCTAssertTrue(element("translation.settings.visionUnconfiguredWarning").exists)
+    let prompt: XCUIElement = element("translation.settings.visionPrompt")
+    replaceText(prompt, with: "Read right to left", in: "translation.settings.scroll")
+    jumpToSettingsGroup("speech")
+    let voice: XCUIElement = element("translation.settings.speechVoice")
+    XCTAssertEqual(voice.value as? String, "alloy")
+    replaceText(voice, with: "nova", in: "translation.settings.scroll")
+    jumpToSettingsGroup("reading")
+    tap("translation.settings.prefetch.2")
+    XCTAssertTrue(element("translation.settings.prefetch.2").isSelected)
+    tap("translation.settings.close")
+
+    let readerButton: XCUIElement = element("manga.translation")
+    XCTAssertTrue(readerButton.waitForExistence(timeout: 10))
+    readerButton.press(forDuration: 0.8)
+    jumpToSettingsGroup("manga")
+    XCTAssertTrue(element("translation.settings.mangaMode.localOCR").isSelected)
+    XCTAssertFalse(element("translation.settings.visionCostWarning").exists)
+    XCTAssertNotEqual(element("translation.settings.visionPrompt").value as? String, "Read right to left")
+    tap("translation.settings.mangaMode.visionThenText")
+    replaceText(element("translation.settings.visionPrompt"), with: "Read right to left", in: "translation.settings.scroll")
+    jumpToSettingsGroup("speech")
+    XCTAssertEqual(element("translation.settings.speechVoice").value as? String, "alloy")
+    replaceText(element("translation.settings.speechVoice"), with: "nova", in: "translation.settings.scroll")
+    jumpToSettingsGroup("reading")
+    XCTAssertTrue(element("translation.settings.prefetch.3").isSelected)
+    tap("translation.settings.prefetch.2")
+    tap("translation.settings.save")
+
+    XCTAssertTrue(readerButton.waitForExistence(timeout: 10))
+    readerButton.press(forDuration: 0.8)
+    jumpToSettingsGroup("manga")
+    XCTAssertTrue(element("translation.settings.mangaMode.visionThenText").isSelected)
+    XCTAssertTrue(element("translation.settings.visionCostWarning").exists)
+    XCTAssertEqual(element("translation.settings.visionPrompt").value as? String, "Read right to left")
+    jumpToSettingsGroup("speech")
+    XCTAssertEqual(element("translation.settings.speechVoice").value as? String, "nova")
+    jumpToSettingsGroup("reading")
+    XCTAssertTrue(element("translation.settings.prefetch.2").isSelected)
+    screenshot("translation-settings-multimodal-options-saved")
+  }
+
+  func testSpeechSettingsWarnForUnsupportedSharedAPIFormatWithoutProbing() {
+    continueAfterFailure = false
+    launchApp()
+    openTranslationSettings()
+    jumpToSettingsGroup("api")
+    let formats: XCUIElement = app.segmentedControls["translation.settings.apiFormat"].firstMatch
+    XCTAssertTrue(formats.waitForExistence(timeout: 10))
+    formats.buttons["Anthropic"].tap()
+    jumpToSettingsGroup("speech")
+    let warning: XCUIElement = element("translation.settings.speechFormatWarning")
+    XCTAssertTrue(warning.waitForExistence(timeout: 5))
+    XCTAssertTrue(warning.label.contains("OpenAI 兼容 audio/speech"))
+    jumpToSettingsGroup("models")
+    tap("translation.settings.speechModel")
+    XCTAssertTrue(element("translation.settings.speechModel.option.none").waitForExistence(timeout: 5))
+    XCTAssertFalse(element("translation.settings.speechModel.option.gpt-4o-mini").exists)
+    tap("translation.settings.speechModel.option.none")
+    tap("translation.settings.close")
+    let readerButton: XCUIElement = element("manga.translation")
+    XCTAssertTrue(readerButton.waitForExistence(timeout: 10))
+    readerButton.press(forDuration: 0.8)
+    jumpToSettingsGroup("api")
+    XCTAssertTrue(element("translation.settings.openAIRequestFormat").exists)
+    jumpToSettingsGroup("speech")
+    XCTAssertFalse(element("translation.settings.speechFormatWarning").exists)
+    XCTAssertEqual(element("translation.settings.speechVoice").value as? String, "alloy")
+    screenshot("translation-settings-speech-format-warning-draft-discarded")
+  }
+
   func testTranslationModelManagerRejectsDuplicateManualModel() {
     continueAfterFailure = false
     launchApp()

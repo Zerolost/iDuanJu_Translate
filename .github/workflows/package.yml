@@ -82,6 +82,8 @@ jobs:
             intel-native-build-v1-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}-
       - name: Run translation and reader regressions
         run: bash scripts/translation-regression.sh
+      - name: Require all native tests without skips
+        run: python3 scripts/verify-translation-results.py "$RUNNER_TEMP/translation-readable"
       - name: Save native build cache
         if: always()
         uses: actions/cache/save@v4

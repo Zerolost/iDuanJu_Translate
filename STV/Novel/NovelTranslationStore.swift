@@ -224,8 +224,13 @@ struct NovelTranslationConfiguration: Codable, Equatable {
   var thinkingLevel: String
   var mangaTranslateAllPages: Bool
   var streamResponses: Bool
+  var visionModelID: String
+  var speechModelID: String
+  var mangaVisionMode: String
+  var visionPrompt: String
+  var speechVoice: String
 
-  init(providerName: String = "OpenAI", endpoint: String = "https://api.openai.com/v1", model: String = "gpt-4o-mini", apiFormat: String = "openai", openAIRequestFormat: String = "completions", models: [NovelTranslationModelProfile]? = nil, preset: String = "保留人物语气和情绪，译文读起来像自然的中文小说。", prompt: String = "", source: String = "自动识别", target: String = "简体中文", prefetchCount: Int = 3, userAgent: String = "Mozilla/5.0", thinkingLevel: String = "off", mangaTranslateAllPages: Bool = false, streamResponses: Bool = true) {
+  init(providerName: String = "OpenAI", endpoint: String = "https://api.openai.com/v1", model: String = "gpt-4o-mini", apiFormat: String = "openai", openAIRequestFormat: String = "completions", models: [NovelTranslationModelProfile]? = nil, preset: String = "保留人物语气和情绪，译文读起来像自然的中文小说。", prompt: String = "", source: String = "自动识别", target: String = "简体中文", prefetchCount: Int = 1, userAgent: String = "Mozilla/5.0", thinkingLevel: String = "off", mangaTranslateAllPages: Bool = false, streamResponses: Bool = true, visionModelID: String = "", speechModelID: String = "", mangaVisionMode: String = "localOCR", visionPrompt: String = "", speechVoice: String = "alloy") {
     let normalizedProviderName: String = providerName.trimmingCharacters(in: .whitespacesAndNewlines)
     self.providerName = normalizedProviderName.isEmpty ? "OpenAI" : normalizedProviderName
     self.endpoint = endpoint
@@ -242,11 +247,16 @@ struct NovelTranslationConfiguration: Codable, Equatable {
     self.thinkingLevel = thinkingLevel
     self.mangaTranslateAllPages = mangaTranslateAllPages
     self.streamResponses = streamResponses
+    self.visionModelID = visionModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+    self.speechModelID = speechModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+    self.mangaVisionMode = ["localOCR", "visionTranslate", "visionThenText"].contains(mangaVisionMode) ? mangaVisionMode : "localOCR"
+    self.visionPrompt = visionPrompt
+    self.speechVoice = speechVoice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "alloy" : speechVoice.trimmingCharacters(in: .whitespacesAndNewlines)
     normalizeModels()
   }
 
   private enum CodingKeys: String, CodingKey {
-    case providerName, endpoint, model, apiFormat, openAIRequestFormat, models, preset, prompt, source, target, prefetchCount, userAgent, thinkingLevel, mangaTranslateAllPages, streamResponses
+    case providerName, endpoint, model, apiFormat, openAIRequestFormat, models, preset, prompt, source, target, prefetchCount, userAgent, thinkingLevel, mangaTranslateAllPages, streamResponses, visionModelID, speechModelID, mangaVisionMode, visionPrompt, speechVoice
   }
 
   init(from decoder: Decoder) throws {
@@ -265,11 +275,16 @@ struct NovelTranslationConfiguration: Codable, Equatable {
       prompt: try container.decodeIfPresent(String.self, forKey: .prompt) ?? "",
       source: try container.decodeIfPresent(String.self, forKey: .source) ?? "自动识别",
       target: try container.decodeIfPresent(String.self, forKey: .target) ?? "简体中文",
-      prefetchCount: try container.decodeIfPresent(Int.self, forKey: .prefetchCount) ?? 3,
+      prefetchCount: try container.decodeIfPresent(Int.self, forKey: .prefetchCount) ?? 1,
       userAgent: try container.decodeIfPresent(String.self, forKey: .userAgent) ?? "Mozilla/5.0",
       thinkingLevel: try container.decodeIfPresent(String.self, forKey: .thinkingLevel) ?? "off",
       mangaTranslateAllPages: try container.decodeIfPresent(Bool.self, forKey: .mangaTranslateAllPages) ?? false,
-      streamResponses: try container.decodeIfPresent(Bool.self, forKey: .streamResponses) ?? true
+      streamResponses: try container.decodeIfPresent(Bool.self, forKey: .streamResponses) ?? true,
+      visionModelID: try container.decodeIfPresent(String.self, forKey: .visionModelID) ?? "",
+      speechModelID: try container.decodeIfPresent(String.self, forKey: .speechModelID) ?? "",
+      mangaVisionMode: try container.decodeIfPresent(String.self, forKey: .mangaVisionMode) ?? "localOCR",
+      visionPrompt: try container.decodeIfPresent(String.self, forKey: .visionPrompt) ?? "",
+      speechVoice: try container.decodeIfPresent(String.self, forKey: .speechVoice) ?? "alloy"
     )
   }
 
@@ -335,6 +350,8 @@ struct NovelTranslationConfiguration: Codable, Equatable {
     if removedModels.contains(where: { $0.modelID == model }) {
       model = models.first(where: { !$0.isHidden })?.modelID ?? ""
     }
+    if removedModels.contains(where: { (profile: NovelTranslationModelProfile) -> Bool in profile.modelID == visionModelID }) { visionModelID = "" }
+    if removedModels.contains(where: { (profile: NovelTranslationModelProfile) -> Bool in profile.modelID == speechModelID }) { speechModelID = "" }
   }
 
   mutating func normalizeModels() {
@@ -367,6 +384,8 @@ struct NovelTranslationConfiguration: Codable, Equatable {
     }) {
       model = selectableModels.first?.modelID ?? ""
     }
+    if !visionModels.contains(where: { (profile: NovelTranslationModelProfile) -> Bool in profile.modelID == visionModelID }) { visionModelID = "" }
+    if !speechModels.contains(where: { (profile: NovelTranslationModelProfile) -> Bool in profile.modelID == speechModelID }) { speechModelID = "" }
   }
 }
 
@@ -434,6 +453,8 @@ final class NovelTranslationStore: ObservableObject {
   @Published private(set) var lastCacheEvent: NovelTranslationCacheEvent?
   @Published private(set) var activePrefetchCount: Int = 0
   @Published private(set) var currentProgress: Double?
+  @Published private(set) var readerQueueProgress: Double?
+  @Published private(set) var readerHasPendingWork: Bool = false
 
   typealias ChapterLoader = @MainActor (NovelBook, Int) async throws -> String
   typealias ChapterTranslator = @Sendable (NovelTranslationConfiguration, String, String, String, String, NovelTranslationProgress?) async throws -> String
@@ -470,6 +491,7 @@ final class NovelTranslationStore: ObservableObject {
   private var readerChapter: Int?
   private var readerJobs: [Int: ReaderWork] = [:]
   private var readerCompleted: Set<Int> = []
+  private var readerFailed: Set<Int> = []
   private var foregroundCache: String?
   private var visibleUnit: UUID?
 
@@ -680,7 +702,34 @@ final class NovelTranslationStore: ObservableObject {
     let fraction: Double = min(1, max(0, Double(completed) / Double(total)))
     work.progress = max(work.progress, fraction)
     inFlight[cache] = work
-    if foregroundCache == cache { currentProgress = work.progress }
+    if foregroundCache == cache {
+      currentProgress = work.progress
+    } else {
+      refreshReaderProgress()
+    }
+  }
+
+  private func refreshReaderProgress() {
+    guard readerEnabled, isEnabled, let book: NovelBook = readerBook, let currentChapter: Int = readerChapter else {
+      readerQueueProgress = nil
+      readerHasPendingWork = false
+      return
+    }
+    let bookKey: String = NovelStore.canonicalKey(for: book)
+    let indices: [Int] = NovelTranslationText.upcoming(after: currentChapter, total: book.chapters.count, count: configuration.prefetchCount)
+    let pendingBackground: [Int] = indices.filter { readerJobs[$0] != nil }
+    readerHasPendingWork = !pendingBackground.isEmpty
+    guard !indices.isEmpty, !pendingBackground.isEmpty else {
+      readerQueueProgress = nil
+      return
+    }
+    var completed: Double = Double(indices.filter { readerCompleted.contains($0) }.count)
+    for chapter in indices where !readerCompleted.contains(chapter) {
+      if let work: TranslationWork = inFlight.values.first(where: { $0.bookKey == bookKey && $0.chapter == chapter }) {
+        completed += work.progress
+      }
+    }
+    readerQueueProgress = completed > 0 ? min(1, completed / Double(indices.count)) : nil
   }
 
   private func finishTranslation(cache: String, ticket: UUID) {
@@ -691,6 +740,7 @@ final class NovelTranslationStore: ObservableObject {
       currentProgress = nil
       if case .translating = status { status = isEnabled ? .ready : .disabled }
     }
+    refreshReaderProgress()
   }
 
   private func storeTranslation(_ translated: String, book: NovelBook, chapter: Int, original: String, cache: String, revision: String, key: String, auth: String, ticket: UUID) {
@@ -811,16 +861,26 @@ final class NovelTranslationStore: ObservableObject {
     readerChapter = chapter
     retainReaderJobs(bookKey: bookKey, chapter: chapter)
     if changed {
+      readerFailed.remove(chapter)
       foregroundCache = nil
       visibleUnit = nil
       currentProgress = nil
-      if let current: (key: String, value: TranslationWork) = inFlight.first(where: { (entry: Dictionary<String, TranslationWork>.Element) -> Bool in entry.value.bookKey == bookKey && entry.value.chapter == chapter }) {
+      lastError = nil
+      if readerCompleted.contains(chapter) {
+        status = .ready
+      } else if let current: (key: String, value: TranslationWork) = inFlight.first(where: { (entry: Dictionary<String, TranslationWork>.Element) -> Bool in entry.value.bookKey == bookKey && entry.value.chapter == chapter }) {
         showForeground(cache: current.key, progress: current.value.progress)
       } else {
         currentProgress = 0
         status = .translating
       }
     }
+    refillReaderJobs()
+  }
+
+  func retryCurrentChapter(book: NovelBook, chapter: Int) {
+    guard readerEnabled, isEnabled, let active: NovelBook = readerBook, NovelStore.canonicalKey(for: active) == NovelStore.canonicalKey(for: book), readerChapter == chapter, readerJobs[chapter] == nil, readerFailed.contains(chapter) else { return }
+    readerFailed.remove(chapter)
     refillReaderJobs()
   }
 
@@ -838,23 +898,37 @@ final class NovelTranslationStore: ObservableObject {
     let retained: Set<Int> = Set([chapter] + indices)
     for index in Array(readerJobs.keys) where !retained.contains(index) { cancelReaderJob(bookKey: bookKey, chapter: index) }
     readerCompleted.formIntersection(retained)
+    readerFailed.formIntersection(retained)
   }
 
   private func refillReaderJobs() {
-    guard readerEnabled, isEnabled, let book: NovelBook = readerBook, let chapter: Int = readerChapter else { return }
+    guard readerEnabled, isEnabled, let book: NovelBook = readerBook, let chapter: Int = readerChapter else {
+      refreshReaderProgress()
+      activePrefetchCount = 0
+      return
+    }
     let bookKey: String = NovelStore.canonicalKey(for: book)
     let indices: [Int] = NovelTranslationText.upcoming(after: chapter, total: book.chapters.count, count: configuration.prefetchCount)
     let background: [Int] = readerJobs.keys.filter { (index: Int) -> Bool in index != chapter }.sorted()
     for index in background.dropFirst(2) { cancelReaderJob(bookKey: bookKey, chapter: index) }
-    if readerJobs[chapter] == nil, !readerCompleted.contains(chapter) { startReaderJob(book: book, chapter: chapter, isPrefetch: false) }
+    if readerJobs[chapter] == nil, !readerCompleted.contains(chapter), !readerFailed.contains(chapter) { startReaderJob(book: book, chapter: chapter, isPrefetch: false) }
     for index in indices {
       if readerJobs.keys.filter({ (value: Int) -> Bool in value != chapter }).count >= 2 { break }
-      if readerJobs[index] == nil, !readerCompleted.contains(index) { startReaderJob(book: book, chapter: index, isPrefetch: true) }
+      if readerJobs[index] == nil, !readerCompleted.contains(index), !readerFailed.contains(index) { startReaderJob(book: book, chapter: index, isPrefetch: true) }
     }
-    activePrefetchCount = indices.filter { (index: Int) -> Bool in !readerCompleted.contains(index) }.count
-    if currentProgress == nil {
-      if case .error = status { return }
-      status = activePrefetchCount > 0 ? .prefetching(completed: indices.count - activePrefetchCount, total: indices.count) : .ready
+    activePrefetchCount = indices.filter { (index: Int) -> Bool in !readerCompleted.contains(index) && !readerFailed.contains(index) }.count
+    let completedCount: Int = indices.filter { readerCompleted.contains($0) }.count
+    refreshReaderProgress()
+    if foregroundCache == nil, visibleUnit == nil {
+      if readerJobs[chapter] != nil {
+        status = .translating
+      } else if readerFailed.contains(chapter), case .error = status {
+        return
+      } else if readerHasPendingWork {
+        status = .prefetching(completed: completedCount, total: indices.count)
+      } else {
+        status = .ready
+      }
     }
   }
 
@@ -868,12 +942,14 @@ final class NovelTranslationStore: ObservableObject {
     }
     let task: Task<Void, Never> = Task(priority: isPrefetch ? .utility : .userInitiated) { [weak self] in
       guard let self else { return }
+      var succeeded: Bool = false
       do {
         let original: String = try await self.chapterLoader(book, chapter)
         try Task.checkCancellation()
         guard self.configurationRevision == revision, self.readerJobs[chapter]?.ticket == ticket else { return }
         let foreground: Bool = self.readerChapter == chapter
         _ = await self.translateAndCache(book: book, chapter: chapter, original: original, isPrefetch: !foreground)
+        succeeded = self.storedText(book: book, chapter: chapter, original: original) != nil
       } catch {
         if !(error is CancellationError), self.readerChapter == chapter, self.readerJobs[chapter]?.ticket == ticket {
           self.lastError = error.localizedDescription
@@ -882,10 +958,21 @@ final class NovelTranslationStore: ObservableObject {
       }
       guard self.configurationRevision == revision, self.readerJobs[chapter]?.ticket == ticket else { return }
       self.readerJobs[chapter] = nil
-      self.readerCompleted.insert(chapter)
+      if succeeded {
+        self.readerCompleted.insert(chapter)
+        self.readerFailed.remove(chapter)
+      } else {
+        self.readerCompleted.remove(chapter)
+        self.readerFailed.insert(chapter)
+        if self.readerChapter == chapter, self.foregroundCache == nil, self.visibleUnit == nil {
+          let message: String = self.lastError ?? "本章翻译失败；重新进入本章可重试"
+          self.lastError = message
+          self.status = .error(message)
+        }
+      }
       if self.readerChapter == chapter, self.foregroundCache == nil, self.visibleUnit == nil {
         self.currentProgress = nil
-        if case .translating = self.status { self.status = .ready }
+        if succeeded, case .translating = self.status { self.status = .ready }
       }
       self.refillReaderJobs()
     }
@@ -920,11 +1007,15 @@ final class NovelTranslationStore: ObservableObject {
     for entry in readerJobs.values { entry.task.cancel() }
     readerJobs.removeAll()
     readerCompleted.removeAll()
+    readerFailed.removeAll()
     readerBook = nil
     readerChapter = nil
     activePrefetchCount = 0
+    readerQueueProgress = nil
+    readerHasPendingWork = false
     if visibleUnit == nil { foregroundCache = nil; currentProgress = nil }
     if case .translating = status { status = isEnabled ? .ready : .disabled }
+    if case .prefetching = status { status = isEnabled ? .ready : .disabled }
   }
 
   func invalidate(book: NovelBook) {
@@ -977,7 +1068,7 @@ final class NovelTranslationStore: ObservableObject {
     let profileFields = configuration.models.sorted { $0.modelID < $1.modelID }.flatMap { profile in
       [profile.identifier, profile.modelID, profile.displayName, profile.providerName, profile.contextWindow.description, profile.maxOutputTokens.description, profile.defaultContextWindow.description, profile.defaultMaxOutputTokens.description, profile.supportsReasoning.description, profile.isHidden.description, profile.supportsImageInput.description, profile.supportsPDFInput.description, profile.supportsAudioInput.description, profile.supportsVideoInput.description, profile.supportsImageOutput.description, profile.supportsAudioOutput.description]
     }
-    let fields: [String] = [configuration.providerName, configuration.endpoint, configuration.model, configuration.apiFormat.lowercased(), configuration.normalizedOpenAIRequestFormat.rawValue, configuration.preset, configuration.prompt, configuration.source, configuration.target, configuration.userAgent, configuration.thinkingLevel] + profileFields
+    let fields: [String] = [configuration.providerName, configuration.endpoint, configuration.model, configuration.apiFormat.lowercased(), configuration.normalizedOpenAIRequestFormat.rawValue, configuration.preset, configuration.prompt, configuration.source, configuration.target, configuration.userAgent, configuration.thinkingLevel, configuration.visionModelID, configuration.speechModelID, configuration.mangaVisionMode, configuration.visionPrompt, configuration.speechVoice] + profileFields
     return sha256(fields.joined(separator: "\u{1F}"))
   }
 

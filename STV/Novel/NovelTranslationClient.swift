@@ -304,6 +304,47 @@ struct NovelTranslationClient {
     return request
   }
 
+  func makeMultimodalRequest(prompt: String, input: String, imageData: Data, mimeType: String) throws -> URLRequest {
+    guard prompt.count + input.count <= NovelTranslationImagePolicy.maximumPromptCharacters else { throw NovelTranslationVisionError.promptTooLarge }
+    let mime: String = try NovelTranslationImagePolicy.validatedMIMEType(mimeType, data: imageData)
+    var request: URLRequest = try makeRequest(prompt: prompt, input: input)
+    guard let data: Data = request.httpBody,
+          var body: [String: Any] = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw NovelTranslationError.invalidResponse }
+    let encodedImage: String = imageData.base64EncodedString()
+    switch config.normalizedFormat {
+    case .openai:
+      switch config.normalizedOpenAIRequestFormat {
+      case .completions:
+        guard var messages: [[String: Any]] = body["messages"] as? [[String: Any]], !messages.isEmpty else { throw NovelTranslationError.invalidResponse }
+        messages[messages.count - 1]["content"] = [
+          ["type": "text", "text": input],
+          ["type": "image_url", "image_url": ["url": "data:\(mime);base64,\(encodedImage)"]]
+        ]
+        body["messages"] = messages
+      case .responses:
+        body["input"] = [["role": "user", "content": [
+          ["type": "input_text", "text": input],
+          ["type": "input_image", "image_url": "data:\(mime);base64,\(encodedImage)"]
+        ]]]
+      }
+    case .anthropic:
+      guard var messages: [[String: Any]] = body["messages"] as? [[String: Any]], !messages.isEmpty else { throw NovelTranslationError.invalidResponse }
+      messages[messages.count - 1]["content"] = [
+        ["type": "text", "text": input],
+        ["type": "image", "source": ["type": "base64", "media_type": mime, "data": encodedImage]]
+      ]
+      body["messages"] = messages
+    case .gemini:
+      guard var contents: [[String: Any]] = body["contents"] as? [[String: Any]], !contents.isEmpty,
+            var parts: [[String: Any]] = contents[contents.count - 1]["parts"] as? [[String: Any]] else { throw NovelTranslationError.invalidResponse }
+      parts.append(["inline_data": ["mime_type": mime, "data": encodedImage]])
+      contents[contents.count - 1]["parts"] = parts
+      body["contents"] = contents
+    }
+    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+    return request
+  }
+
   func makeModelCatalogRequest() throws -> URLRequest {
     guard var parts = URLComponents(string: config.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)),
           ["https", "http"].contains(parts.scheme?.lowercased() ?? ""),
@@ -756,7 +797,7 @@ enum NovelTranslationCapabilityProbe {
     return "请求或响应校验失败；未输出请求或凭据。"
   }
 
-  private func checkedData(_ request: URLRequest) async throws -> Data {
+  func checkedData(_ request: URLRequest) async throws -> Data {
     try Task.checkCancellation()
     let streaming: Bool = request.value(forHTTPHeaderField: "Accept") == "text/event-stream"
     #if !canImport(FoundationNetworking)

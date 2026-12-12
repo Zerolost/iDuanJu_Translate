@@ -6,8 +6,10 @@ enum MangaTextRole: String, Sendable {
   case emotion
   case prop
   case unknown
+  case editorial
+  case soundEffect
 
-  var shouldTranslate: Bool { self == .speech || self == .narration || self == .emotion }
+  var shouldTranslate: Bool { self == .speech || self == .narration || self == .emotion || self == .editorial || self == .soundEffect }
 }
 
 struct MangaTextEvidence: Sendable {
@@ -122,7 +124,7 @@ struct MangaTextSurface {
 }
 
 enum MangaTextPolicy {
-  static let cacheRevision: String = "speech-surface-selective-v7"
+  static let cacheRevision: String = "speech-surface-selective-v8-side-notes-sfx"
 
   static func hasObliqueParallelEdges(left: [CGFloat], right: [CGFloat], height: CGFloat) -> Bool {
     guard left.count == right.count, left.count >= 7, height > 0 else { return false }
@@ -152,6 +154,58 @@ enum MangaTextPolicy {
       }
     }
     return output
+  }
+
+  private static let soundEffects: Set<String> = ["BANG", "BOOM", "CLANG", "CLINK", "CRASH", "DRIP", "DRIPS", "DROPS", "SPLASH", "THUD", "WHOOSH"]
+
+  static func translationRoles(texts: [String], rects: [CGRect], evidence: [MangaTextEvidence]) -> [MangaTextRole] {
+    var roles: [MangaTextRole] = texts.indices.map { (index: Int) -> MangaTextRole in
+      index < evidence.count ? evidence[index].role : .unknown
+    }
+    guard texts.count == rects.count, texts.count == evidence.count else { return roles }
+    for index: Int in texts.indices where canPromote(evidence[index].role) {
+      let token: String = texts[index].trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+      if soundEffects.contains(token) { roles[index] = .soundEffect }
+    }
+    var remaining: Set<Int> = Set(texts.indices.filter { (index: Int) -> Bool in
+      roles[index] == evidence[index].role && canPromote(evidence[index].role)
+    })
+    for first: Int in texts.indices where remaining.contains(first) {
+      remaining.remove(first)
+      var group: [Int] = [first]
+      var changed: Bool = true
+      while changed {
+        changed = false
+        for next: Int in texts.indices where remaining.contains(next) {
+          let connected: Bool = group.contains { (index: Int) -> Bool in
+            evidence[index].component != 0 && evidence[index].component == evidence[next].component && MangaTranslationGeometry.canGroup(rects[index], rects[next])
+          }
+          if connected { remaining.remove(next); group.append(next); changed = true }
+        }
+      }
+      let phrase: String = joinedText(group.map { (index: Int) -> String in texts[index] })
+      if group.count > 1 && containsLowercaseLetter(phrase) {
+        for index: Int in group { roles[index] = .editorial }
+      }
+    }
+    for index: Int in texts.indices where roles[index] == evidence[index].role && canPromote(evidence[index].role) {
+      if isEditorialCue(texts[index]) { roles[index] = .editorial }
+    }
+    return roles
+  }
+
+  private static func canPromote(_ role: MangaTextRole) -> Bool {
+    role == .prop || role == .unknown
+  }
+
+  private static func containsLowercaseLetter(_ text: String) -> Bool {
+    text.contains { (character: Character) -> Bool in character.isLetter && character.isLowercase }
+  }
+
+  private static func isEditorialCue(_ text: String) -> Bool {
+    let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let first: Character = trimmed.first, ["—", "–", "“", "‘", "\"", "'"].contains(String(first)) else { return false }
+    return containsLowercaseLetter(trimmed)
   }
 }
 

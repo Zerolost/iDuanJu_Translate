@@ -8,6 +8,22 @@ enum NovelTranslationText {
     return Array(next..<(next + n))
   }
 
+  static func visibleText(original: String, translated: String?, readerEnabled: Bool) -> String {
+    guard readerEnabled, let translated, !translated.isEmpty else { return original }
+    return translated
+  }
+
+  static func speechText(original: String, translated: String?, translationEnabled: Bool) -> String? {
+    guard translationEnabled else { return original }
+    guard let translated, !translated.isEmpty else { return nil }
+    return translated
+  }
+
+  static func mapOffset(_ offset: Int, from currentText: String, through sourceText: String, to targetText: String) -> Int {
+    let sourceOffset: Int = Positions(currentText).map(offset, into: Positions(sourceText))
+    return Positions(sourceText).map(sourceOffset, into: Positions(targetText))
+  }
+
   static func lines(_ text: String) -> [String] {
     text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
   }

@@ -378,6 +378,14 @@ final class MangaTranslationController: ObservableObject {
       try Task.checkCancellation()
       return try MangaTranslationRenderer.render(image, regions: cached)
     }
+    if configuration.normalizedMangaVisionMode != .localOCR {
+      let regions: [MangaTranslationRegion] = try await Self.performVision(image, request: request, configuration: configuration, apiKey: apiKey, authorizationHeader: authorizationHeader, progress: progress)
+      try Task.checkCancellation()
+      let rendered: UIImage = try autoreleasepool { try MangaTranslationRenderer.render(image, regions: regions) }
+      try Task.checkCancellation()
+      MangaTranslationDiskCache.write(regions, key: cacheKey)
+      return rendered
+    }
     let lines: [MangaOCRLine] = try autoreleasepool {
       try MangaTextRecognizer.recognize(image, sourceLanguage: configuration.source) { (value: Double) -> Void in progress(value * 0.18) }
     }
@@ -402,6 +410,37 @@ final class MangaTranslationController: ObservableObject {
     return rendered
   }
 
+  private nonisolated static func performVision(_ image: UIImage, request: MangaTranslationRequest, configuration: NovelTranslationConfiguration, apiKey: String, authorizationHeader: String, progress: @escaping @Sendable (Double) -> Void) async throws -> [MangaTranslationRegion] {
+    guard configuration.configuration(for: .vision) != nil else { throw MangaTranslationVisionError.unavailableModel }
+    guard let page: CGImage = image.cgImage else { throw MangaTranslationVisionError.invalidImage }
+    let tiles: [MangaVisionTile] = try MangaVisionGeometry.tiles(in: CGSize(width: page.width, height: page.height))
+    let context: String = request.context + "\n漫画翻译：每个输入行是一段完整人物对白、旁白或情绪文字。保持逐项对应，保留短词的语义，不把相邻项目拼为一句，不添加道具或环境说明。"
+    var rows: [NovelTranslationVisionRow] = []
+    var rects: [CGRect] = []
+    for tile: MangaVisionTile in tiles {
+      try Task.checkCancellation()
+      let payload: MangaVisionPayload = try autoreleasepool { try MangaTranslationVision.payload(page: page, tile: tile) }
+      let result: NovelTranslationVisionResult = try await MangaTranslationVision.translateTile(payload, configuration: configuration, apiKey: apiKey, authorizationHeader: authorizationHeader, context: context, progress: { (completed: Int, total: Int) -> Void in
+        progress(0.05 + 0.78 * (Double(tile.index) + 0.45 + 0.5 * Double(completed) / Double(max(1, total))) / Double(tiles.count))
+      })
+      try Task.checkCancellation()
+      _ = MangaTranslationVision.mergedRows(result, tile: tile, accepted: &rows, rects: &rects)
+      progress(0.05 + 0.78 * Double(tile.index + 1) / Double(tiles.count))
+    }
+    var regions: [MangaTranslationRegion] = []
+    for index: Int in MangaTranslationGeometry.readingOrder(rects) {
+      try Task.checkCancellation()
+      let row: NovelTranslationVisionRow = rows[index]
+      let rect: CGRect = rects[index]
+      let prepared: MangaOCRLine? = try autoreleasepool { try MangaTextRecognizer.prepareVisionRegion(image, rect: rect, text: row.source) }
+      guard let line: MangaOCRLine = prepared else { continue }
+      regions.append(MangaTranslationRegion(id: index, rect: line.rect, text: row.text, background: line.background, foreground: line.foreground, eraseImage: line.eraseImage))
+    }
+    guard !regions.isEmpty else { throw MangaTranslationVisionError.unsafeRegions }
+    progress(0.9)
+    return regions
+  }
+
   private func updateProgress(_ request: MangaTranslationRequest, token: UUID, value: Double) {
     guard automaticMode && isCurrent(request, token: token), value.isFinite else { return }
     let value: Double = max(pageProgress[request.pageKey] ?? 0, min(0.99, max(0, value)))
@@ -424,7 +463,11 @@ final class MangaTranslationController: ObservableObject {
       }
     } else {
       statuses[request.pageKey] = message == nil ? .idle : .failed
-      if let message: String = message, selectedPageKey == request.pageKey { present(message) }
+      if let message: String = message {
+        pageStates[request.pageKey]?.clearTranslation()
+        renderedImages.removeObject(forKey: request.pageKey as NSString)
+        if selectedPageKey == request.pageKey { present(message) }
+      }
     }
     pageStates[request.pageKey]?.setProgress(nil)
     refreshCurrentProgress()
@@ -465,7 +508,7 @@ final class MangaTranslationController: ObservableObject {
   }
 
   private nonisolated static func cacheKey(pageKey: String, url: String, revision: String, context: String) -> String {
-    SHA256.hash(data: Data((MangaTextPolicy.cacheRevision + "\u{1F}" + pageKey + "\u{1F}" + url + "\u{1F}" + revision + "\u{1F}" + context).utf8)).map { (byte: UInt8) -> String in String(format: "%02x", byte) }.joined()
+    SHA256.hash(data: Data((MangaTextPolicy.cacheRevision + "\u{1F}" + MangaTranslationVision.pipelineRevision + "\u{1F}" + pageKey + "\u{1F}" + url + "\u{1F}" + revision + "\u{1F}" + context).utf8)).map { (byte: UInt8) -> String in String(format: "%02x", byte) }.joined()
   }
 }
 
@@ -611,8 +654,9 @@ enum MangaTextRecognizer {
     try Task.checkCancellation()
     let surface: MangaTextSurface = MangaTextSurface(pixels: raster.pixels, width: raster.width, height: raster.height)
     let allEvidence: [MangaTextEvidence] = spans.map { (span: MangaOCRSpan) -> MangaTextEvidence in surface.evidence(for: MangaTranslationRenderer.pixelRect(span.rect, in: size)) }
-    let indices: [Int] = spans.indices.filter { (index: Int) -> Bool in allEvidence[index].role.shouldTranslate }
-    let evidence: [MangaTextEvidence] = indices.map { (index: Int) -> MangaTextEvidence in allEvidence[index] }
+    let roles: [MangaTextRole] = MangaTextPolicy.translationRoles(texts: spans.map(\.text), rects: spans.map(\.rect), evidence: allEvidence)
+    let indices: [Int] = spans.indices.filter { (index: Int) -> Bool in roles[index].shouldTranslate }
+    let evidence: [MangaTextEvidence] = indices.map { (index: Int) -> MangaTextEvidence in MangaTextEvidence(component: allEvidence[index].component, role: roles[index]) }
     spans = indices.map { (index: Int) -> MangaOCRSpan in spans[index] }
     var accepted: [MangaOCRLine] = []
     for group: [Int] in MangaTranslationGeometry.groupedTextRects(spans.map(\.rect), pageSize: size, evidence: evidence) {
@@ -632,6 +676,21 @@ enum MangaTextRecognizer {
       accepted.append(MangaOCRLine(text: text, rect: rect, background: background, foreground: foreground, eraseImage: eraseImage))
     }
     return accepted
+  }
+
+  static func prepareVisionRegion(_ source: UIImage, rect: CGRect, text: String) throws -> MangaOCRLine? {
+    guard MangaTranslationRenderer.isSafeTextRect(rect), let page: CGImage = source.cgImage else { return nil }
+    let size: CGSize = CGSize(width: page.width, height: page.height)
+    let bounds: CGRect = MangaTranslationRenderer.pixelRect(rect, in: size).integral.intersection(CGRect(origin: .zero, size: size))
+    guard bounds.width >= 6, bounds.height >= 6, let crop: CGImage = page.cropping(to: bounds), let raster: MangaRaster = makeRaster(UIImage(cgImage: crop)), let rasterImage: CGImage = raster.image.cgImage else { return nil }
+    let spans: [MangaOCRSpan] = try recognizeSpans(rasterImage, sourceLanguage: "自动识别", minimumConfidence: 0.22)
+    guard !spans.isEmpty else { return nil }
+    guard let background: UIColor = sampleBackground(raster, rect: CGRect(x: 0.08, y: 0.08, width: 0.84, height: 0.84)) ?? sampleTextHalo(raster, rect: CGRect(x: 0.08, y: 0.08, width: 0.84, height: 0.84)) else { return nil }
+    guard let erase: UIImage = makeEraseImage(raster, rect: CGRect(x: 0, y: 0, width: 1, height: 1), background: background, spans: spans) else { return nil }
+    let color: (Int, Int, Int) = rgb(background)
+    let brightness: Double = (0.2126 * Double(color.0) + 0.7152 * Double(color.1) + 0.0722 * Double(color.2)) / 255
+    let foreground: UIColor = brightness > 0.48 ? UIColor(white: 0.04, alpha: 1) : UIColor(white: 0.98, alpha: 1)
+    return MangaOCRLine(text: text, rect: rect, background: background, foreground: foreground, eraseImage: erase)
   }
 
   private static func recognizeSpans(_ image: CGImage, sourceLanguage: String, minimumConfidence: Float = 0.15) throws -> [MangaOCRSpan] {
@@ -790,31 +849,25 @@ enum MangaTranslationRenderer {
             source.draw(in: CGRect(origin: .zero, size: source.size))
             for region in regions.sorted(by: { $0.rect.width * $0.rect.height < $1.rect.width * $1.rect.height }) {
                 guard isSafeTextRect(region.rect), let erase = region.eraseImage else { continue }
-                let rect = pixelRect(region.rect, in: source.size)
+                let rect: CGRect = pixelRect(region.rect, in: source.size)
                 guard !accepted.contains(where: { $0.intersects(rect) }) else { continue }
+                let inset: CGFloat = min(1, min(rect.width, rect.height) * 0.04)
+                let textRect: CGRect = rect.insetBy(dx: inset, dy: inset)
+                guard let layout: MangaTextLayout = MangaTextLayout.fit(region.text, in: textRect.size, maximumFontSize: min(64, max(2, min(textRect.height * 0.78, textRect.width * 0.85)))) else { continue }
                 accepted.append(rect)
                 context.cgContext.saveGState()
                 context.cgContext.clip(to: rect)
                 erase.draw(in: rect)
-                let paragraph = NSMutableParagraphStyle()
+                let font: UIFont = UIFont.systemFont(ofSize: layout.fontSize, weight: .medium)
+                let paragraph: NSMutableParagraphStyle = NSMutableParagraphStyle()
                 paragraph.alignment = .center
-                paragraph.lineBreakMode = .byCharWrapping
-                let inset = min(1, min(rect.width, rect.height) * 0.04)
-                let textRect = rect.insetBy(dx: inset, dy: inset)
-                var low: CGFloat = 2
-                var high: CGFloat = min(64, max(2, min(textRect.height * 0.78, textRect.width * 0.85)))
-                var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: region.foreground, .paragraphStyle: paragraph]
-                for _: Int in 0..<9 {
-                    let fontSize: CGFloat = (low + high) / 2
-                    attributes[.font] = UIFont.systemFont(ofSize: fontSize, weight: .medium)
-                    let measured: CGSize = (region.text as NSString).boundingRect(with: CGSize(width: textRect.width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes, context: nil).size
-                    if measured.height <= textRect.height && measured.width <= textRect.width + 0.5 { low = fontSize }
-                    else { high = fontSize }
-                }
-                attributes[.font] = UIFont.systemFont(ofSize: low, weight: .medium)
-                let measured: CGSize = (region.text as NSString).boundingRect(with: CGSize(width: textRect.width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes, context: nil).size
-                let drawRect = CGRect(x: textRect.minX, y: textRect.midY - min(textRect.height, measured.height) / 2, width: textRect.width, height: textRect.height)
-                (region.text as NSString).draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes, context: nil)
+                paragraph.lineBreakMode = .byClipping
+                paragraph.lineSpacing = 0
+                let attributes: [NSAttributedString.Key: Any] = [.foregroundColor: region.foreground, .paragraphStyle: paragraph, .font: font]
+                let lineHeight: CGFloat = font.lineHeight + paragraph.lineSpacing
+                let textHeight: CGFloat = lineHeight * CGFloat(layout.lines.count)
+                let drawRect: CGRect = CGRect(x: textRect.minX, y: textRect.midY - textHeight / 2, width: textRect.width, height: textHeight)
+                (layout.lines.joined(separator: "\n") as NSString).draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes, context: nil)
                 context.cgContext.restoreGState()
             }
         }

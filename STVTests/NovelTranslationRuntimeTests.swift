@@ -42,6 +42,13 @@ final class NovelTranslationRuntimeTests: XCTestCase {
     }
     XCTAssertTrue(gate.isWaiting(1), "background chapter 1 must still be loading")
     try await waitUntil { store.currentProgress == nil }
+    XCTAssertNil(store.currentProgress, "foreground progress clears when the visible chapter finishes")
+    XCTAssertTrue(store.readerHasPendingWork, "blocked background loaders remain pending")
+    XCTAssertNil(store.readerQueueProgress, "background loading without translation progress is indeterminate")
+    store.cancelPrefetch(book: book)
+    XCTAssertNil(store.readerQueueProgress)
+    XCTAssertFalse(store.readerHasPendingWork)
+    for chapter in 1...8 { gate.open(chapter) }
   }
 
   func testPrefetchLoadsStayBounded() async throws {
@@ -74,6 +81,98 @@ final class NovelTranslationRuntimeTests: XCTestCase {
     XCTAssertTrue(samples.contains { $0 >= 0.75 })
     XCTAssertTrue(zip(samples, samples.dropFirst()).allSatisfy { (pair: (Double, Double)) -> Bool in pair.0 <= pair.1 })
     try await waitUntil { store.currentProgress == nil }
+  }
+
+  func testThreeConsecutiveChaptersReuseCompletedCacheOnPromotion() async throws {
+    let spy = RuntimeSpy()
+    let store = makeStore(spy: spy)
+    let book = try makeBook(chapters: 4)
+    defer { NovelStore.shared.remove(book) }
+
+    store.prefetch(book: book, around: 0)
+    try await waitUntil {
+      (0...3).allSatisfy { store.storedText(book: book, chapter: $0, original: "orig-\($0)") != nil } && !store.readerHasPendingWork
+    }
+    XCTAssertEqual(spy.translationCount(0), 1)
+    XCTAssertEqual(spy.translationCount(1), 1)
+    XCTAssertEqual(spy.translationCount(2), 1)
+    XCTAssertEqual(spy.translationCount(3), 1)
+    for chapter in 1...3 {
+      store.prefetch(book: book, around: chapter)
+      XCTAssertNil(store.currentProgress)
+      XCTAssertEqual(spy.translationCount(chapter), 1)
+    }
+    XCTAssertNil(store.readerQueueProgress)
+    XCTAssertFalse(store.readerHasPendingWork)
+    XCTAssertEqual(store.activePrefetchCount, 0)
+  }
+
+  func testBackgroundFailurePromotesToOneRetryWithoutRetryStorm() async throws {
+    let spy = RuntimeSpy()
+    let store = makeStore(spy: spy, failFirstTranslationChapters: [1])
+    let book = try makeBook(chapters: 7)
+    defer { NovelStore.shared.remove(book) }
+
+    store.prefetch(book: book, around: 0)
+    try await waitUntil { spy.translationCount(1) == 1 }
+    try await waitUntil { store.activePrefetchCount < 3 }
+    XCTAssertNil(store.storedText(book: book, chapter: 1, original: "orig-1"))
+    store.prefetch(book: book, around: 0)
+    try await Task.sleep(nanoseconds: 40_000_000)
+    XCTAssertEqual(spy.translationCount(1), 1)
+    store.prefetch(book: book, around: 1)
+    try await waitUntil { store.storedText(book: book, chapter: 1, original: "orig-1") != nil }
+    XCTAssertEqual(spy.translationCount(1), 2)
+    store.prefetch(book: book, around: 1)
+    try await Task.sleep(nanoseconds: 40_000_000)
+    XCTAssertEqual(spy.translationCount(1), 2)
+  }
+
+  func testBackgroundProgressDoesNotMaskForegroundZero() async throws {
+    let spy = RuntimeSpy()
+    let gate = RuntimeGate()
+    let store = makeStore(spy: spy, translateGate: gate, progressSteps: [0.5])
+    let book = try makeBook(chapters: 7)
+    defer { NovelStore.shared.remove(book) }
+
+    store.prefetch(book: book, around: 0)
+    try await waitUntil { spy.translationCount(0) == 1 && spy.translationCount(1) == 1 && spy.translationCount(2) == 1 }
+    XCTAssertEqual(store.currentProgress ?? -1, 0)
+    XCTAssertTrue(store.readerHasPendingWork)
+    XCTAssertNil(store.readerQueueProgress)
+    gate.open(1)
+    gate.open(2)
+    try await waitUntil { (store.readerQueueProgress ?? 0) > 0 }
+    XCTAssertEqual(store.currentProgress ?? -1, 0)
+    XCTAssertGreaterThan(store.readerQueueProgress ?? 0, 0)
+    gate.open(0)
+    try await waitUntil { store.currentProgress == nil }
+  }
+
+  func testCancelReenterIgnoresStaleCompletionAndCleansIdleState() async throws {
+    let spy = RuntimeSpy()
+    let gate = RuntimeGate()
+    let store = makeStore(spy: spy, loadGate: gate)
+    let book = try makeBook(chapters: 8)
+    defer { NovelStore.shared.remove(book) }
+
+    store.prefetch(book: book, around: 0)
+    try await waitUntil { spy.loadCount(0) == 1 }
+    store.prefetch(book: book, around: 4)
+    try await waitUntil { spy.loadCount(4) == 1 }
+    store.prefetch(book: book, around: 0)
+    try await waitUntil { spy.loadCount(0) == 2 }
+    for chapter in 0..<8 { gate.open(chapter) }
+    try await waitUntil { store.storedText(book: book, chapter: 0, original: "orig-0") != nil }
+    try await waitUntil { !store.readerHasPendingWork }
+    XCTAssertEqual(spy.translationCount(0), 1, "the cancelled loader must not launch a stale translation")
+    XCTAssertNil(store.currentProgress)
+    XCTAssertNil(store.readerQueueProgress)
+    XCTAssertEqual(store.activePrefetchCount, 0)
+    store.readerEnabled = false
+    XCTAssertNil(store.readerQueueProgress)
+    XCTAssertFalse(store.readerHasPendingWork)
+    XCTAssertEqual(store.activePrefetchCount, 0)
   }
 
   func testEndpointChangeKeepsAPIKeyButClearsCustomAuthorization() async throws {
@@ -134,7 +233,7 @@ final class NovelTranslationRuntimeTests: XCTestCase {
     return try NovelStore.shared.add(parsed, format: "txt")
   }
 
-  private func makeStore(spy: RuntimeSpy, loadGate: RuntimeGate? = nil, translateGate: RuntimeGate? = nil, progressSteps: [Double] = []) -> NovelTranslationStore {
+  private func makeStore(spy: RuntimeSpy, loadGate: RuntimeGate? = nil, translateGate: RuntimeGate? = nil, progressSteps: [Double] = [], failFirstTranslationChapters: Set<Int> = []) -> NovelTranslationStore {
     let defaults = UserDefaults(suiteName: "stv.runtime.tests.\(UUID().uuidString)") ?? .standard
     let loader: NovelTranslationStore.ChapterLoader = { book, chapter in
       spy.beginLoad(chapter)
@@ -143,9 +242,12 @@ final class NovelTranslationRuntimeTests: XCTestCase {
       try Task.checkCancellation()
       return "orig-\(chapter)"
     }
+    let failurePlan = RuntimeFailurePlan(chapters: failFirstTranslationChapters)
     let translator: NovelTranslationStore.ChapterTranslator = { _, _, _, original, _, progress in
       spy.beginTranslate(original)
       defer { spy.endTranslate(original) }
+      let chapter: Int = Int(original.split(separator: "-").last ?? "0") ?? 0
+      if failurePlan.consume(chapter) { throw RuntimeTranslationError.failed }
       do {
         if let gate = translateGate { await gate.wait(Int(original.split(separator: "-").last ?? "0") ?? 0) }
         try Task.checkCancellation()
@@ -173,6 +275,9 @@ final class NovelTranslationRuntimeTests: XCTestCase {
       credentialWriter: { (account: String, value: String) -> Void in credentials.values[account] = value },
       credentialDeleter: { (account: String) -> Void in credentials.values[account] = nil }
     )
+    var configuration: NovelTranslationConfiguration = store.configuration
+    configuration.prefetchCount = 3
+    store.update(configuration)
     store.setAuthorizationHeader("Bearer runtime-test")
     store.readerEnabled = true
     XCTAssertEqual(store.authorizationHeader, "Bearer runtime-test", "test credentials must round-trip without Keychain")
@@ -192,6 +297,26 @@ final class NovelTranslationRuntimeTests: XCTestCase {
       try await Task.sleep(nanoseconds: 5_000_000)
     }
     if !condition() { XCTFail("condition not met within \(timeout)s") }
+  }
+}
+
+enum RuntimeTranslationError: Error {
+  case failed
+}
+
+final class RuntimeFailurePlan: @unchecked Sendable {
+  private let lock = NSLock()
+  private var remaining: Set<Int>
+
+  init(chapters: Set<Int>) {
+    remaining = chapters
+  }
+
+  func consume(_ chapter: Int) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    guard remaining.remove(chapter) != nil else { return false }
+    return true
   }
 }
 

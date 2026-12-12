@@ -259,6 +259,14 @@ struct NovelReaderView: View {
     @State private var choosingVoice = false
     /// Listing the system voices is slow: once, when 听书 is opened.
     @State private var voices: [AVSpeechSynthesisVoice] = []
+    @State private var nextChapterSpeechTask: Task<Void, Never>?
+    @State private var speechGeneration: UUID = UUID()
+    @State private var speechError: String?
+    @State private var isSpeechPreparing: Bool = false
+    @State private var speechRequestIdentity: NovelSpeechRequestIdentity?
+    private var speechRequestedChapter: Int? { speechRequestIdentity?.chapter }
+    private var speechOffset: Int { speechRequestIdentity?.offset ?? 0 }
+    private var speechExpectedPreviousChapter: Int? { speechRequestIdentity?.expectedPreviousChapter }
     @State private var relayoutTask: Task<Void, Never>?
     /// Bounded chapter window for scroll mode so jumping to chapter N never walks 0...N in a LazyVStack.
     @State private var scrollWindow: ClosedRange<Int> = 0...0
@@ -304,6 +312,10 @@ struct NovelReaderView: View {
     private var fraction: Double { totalChars > 0 ? Double(bookOffset) / Double(totalChars) : 0 }
     private var highlight: NovelHighlight? { speaker.sentence.map { NovelHighlight(chapter: speaker.chapter, range: $0) } }
     private func title(_ i: Int) -> String { book.chapters.indices.contains(i) ? book.chapters[i].title : "" }
+    private func speechText(chapter: Int, original: String) -> String? {
+        let translated: String? = translationStore.cachedText(book: book, chapter: chapter, original: original)
+        return NovelTranslationText.speechText(original: original, translated: translated, translationEnabled: translationStore.readerEnabled)
+    }
 
     private var currentSource: LegadoSource? { book.sourceURL.flatMap { LegadoSourceStore.shared.source($0) } }
     private var isScrollMode: Bool {
@@ -324,13 +336,21 @@ struct NovelReaderView: View {
                             NovelPagedView(paginator: paginator, handle: handle, start: ref, style: prefs.turn,
                                 tapBothNext: prefs.tapBothNext, insets: insets,
                                 highlight: highlight, version: version,
-                                onPage: { r in ref = r; save() },
+                                onPage: { r in
+                                    ref = r
+                                    save()
+                                },
                                 onCenter: { menu ? hideMenu() : showMenu() },
                                 onSwipeUp: { showMenu() })
                                 .ignoresSafeArea()
                         }
                     }
                 }
+                NovelTranslationReaderProgressView(book: book, chapter: ref.chapter)
+                    .padding(.top, 48)
+                    .padding(.trailing, 14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .allowsHitTesting(false)
                 if hint && !menu {
                     Text("↑上滑显示工具栏").font(.system(size: 12)).foregroundStyle(pal.secondary)
                         .padding(.bottom, 8).transition(.opacity).allowsHitTesting(false)
@@ -383,7 +403,13 @@ struct NovelReaderView: View {
                 }
             }
             .compatOnChange(of: layoutKey(geo)) { scheduleRelayout(geo) }
-            .compatOnChange(of: book.id) { configure(PageBox(geo)); restore(); if book.isWeb { loader.prefetch(book, around: ref.chapter) } }
+            .compatOnChange(of: book.id) {
+            stopListening()
+            speechError = nil
+            configure(PageBox(geo))
+            restore()
+            if book.isWeb { loader.prefetch(book, around: ref.chapter) }
+        }
         }
         .stvLocalColorScheme(prefs.theme == .night ? .dark : .light)
         .statusBarHidden(!menu)
@@ -418,7 +444,7 @@ struct NovelReaderView: View {
                 NavigationStack {
                     NovelWebDetailView(items: [LegadoSearchItem(name: book.title, author: book.author ?? "", kind: "", intro: "", cover: book.coverURL ?? "", latest: "", bookURL: bookURL, sourceURL: sourceURL, sourceName: LegadoSourceStore.shared.source(sourceURL)?.bookSourceName ?? "当前来源")], onRead: { replacement in
                         showSources = false
-                        speaker.stop()
+                        stopListening()
                         progressCommitter.cancelAndFlush()
                         paginator.cancelWarming()
                         book = replacement
@@ -463,30 +489,57 @@ struct NovelReaderView: View {
             }
         }
         .compatOnChange(of: ref.chapter) { chapter in
+            if isSpeechPreparing, let identity: NovelSpeechRequestIdentity = speechRequestIdentity {
+                let expectedVisibleChapter: Int = identity.expectedPreviousChapter ?? identity.chapter
+                if chapter != expectedVisibleChapter {
+                    cancelPendingSpeech()
+                    if identity.expectedPreviousChapter != nil { speaker.stop() }
+                }
+            }
             activeTranslationText = translationStore.readerEnabled && book.chapters.indices.contains(chapter) ? translationStore.cachedText(book: book, chapter: chapter, original: store.chapterText(book, chapter)) : nil
             if book.isWeb { loader.prefetch(book, around: chapter) }
             if translationStore.isEnabled && translationStore.readerEnabled { translationStore.prefetch(book: book, around: chapter) }
         }
         .compatOnChange(of: translationObservation.readerEnabled) { enabled in
             guard book.chapters.indices.contains(ref.chapter) else { return }
-            let chapter: Int = ref.chapter
+            let visibleChapter: Int = ref.chapter
             let sourceOffset: Int = sourceOffsetInChapter
+            let wasPreparing: Bool = isSpeechPreparing
+            let targetChapter: Int = wasPreparing ? speechRequestedChapter ?? visibleChapter : visibleChapter
+            let targetOffset: Int = wasPreparing ? speechOffset : sourceOffset
+            let expectedPreviousChapter: Int? = wasPreparing ? speechExpectedPreviousChapter : nil
+            let wasPaused: Bool = speaker.active && speaker.paused
             activeTranslationText = nil
             paginator.invalidate()
-            if !isScrollMode { ref = paginator.refForSourceOffset(chapter: chapter, sourceOffset: sourceOffset) }
+            if speaker.active || wasPreparing {
+                cancelPendingSpeech()
+                speaker.suspendForReconfiguration(keepChapterActive: expectedPreviousChapter != nil)
+                requestSpeech(chapter: targetChapter, offset: targetOffset, expectedPreviousChapter: expectedPreviousChapter, startPaused: wasPaused)
+            }
+            if !isScrollMode { ref = paginator.refForSourceOffset(chapter: visibleChapter, sourceOffset: sourceOffset) }
             version += 1
-            if enabled { translationStore.prefetch(book: book, around: chapter) }
+            if enabled { translationStore.prefetch(book: book, around: visibleChapter) }
             else { translationStore.cancelPrefetch(book: book) }
         }
         .compatOnChange(of: translationObservation.configurationRevision) { _ in
             guard book.chapters.indices.contains(ref.chapter) else { return }
-            let chapter: Int = ref.chapter
+            let visibleChapter: Int = ref.chapter
             let sourceOffset: Int = sourceOffsetInChapter
+            let wasPreparing: Bool = isSpeechPreparing
+            let targetChapter: Int = wasPreparing ? speechRequestedChapter ?? visibleChapter : visibleChapter
+            let targetOffset: Int = wasPreparing ? speechOffset : sourceOffset
+            let expectedPreviousChapter: Int? = wasPreparing ? speechExpectedPreviousChapter : nil
+            let wasPaused: Bool = speaker.active && speaker.paused
             activeTranslationText = nil
             paginator.invalidate()
-            if !isScrollMode { ref = paginator.refForSourceOffset(chapter: chapter, sourceOffset: sourceOffset) }
+            if speaker.active || wasPreparing {
+                cancelPendingSpeech()
+                speaker.suspendForReconfiguration(keepChapterActive: expectedPreviousChapter != nil)
+                requestSpeech(chapter: targetChapter, offset: targetOffset, expectedPreviousChapter: expectedPreviousChapter, startPaused: wasPaused)
+            }
+            if !isScrollMode { ref = paginator.refForSourceOffset(chapter: visibleChapter, sourceOffset: sourceOffset) }
             version += 1
-            if translationStore.readerEnabled { translationStore.prefetch(book: book, around: chapter) }
+            if translationStore.readerEnabled { translationStore.prefetch(book: book, around: visibleChapter) }
         }
         .compatOnChange(of: translationObservation.lastCacheEvent) { event in
             guard let event, event.bookKey == NovelStore.canonicalKey(for: book), book.chapters.indices.contains(event.chapter) else { return }
@@ -502,6 +555,9 @@ struct NovelReaderView: View {
                     let sourceOffset = sourceOffsetInChapter
                     paginator.invalidate(chapter: chapter)
                     activeTranslationText = translationStore.cachedText(book: book, chapter: chapter, original: original)
+                    if speaker.active && speaker.chapter == chapter, let nextText: String = speechText(chapter: chapter, original: original) {
+                speaker.replaceText(nextText, sourceText: original)
+            }
                     if !isScrollMode { ref = paginator.refForSourceOffset(chapter: chapter, sourceOffset: sourceOffset) }
                     version += 1
                 }
@@ -556,7 +612,7 @@ struct NovelReaderView: View {
             loader.cancelPrefetch(book)
             translationStore.cancelPrefetch(book: book)
             store.addReadTime(book, Date().timeIntervalSince(opened))
-            speaker.stop()
+            stopListening()
             if brightnessTouched, let orig = savedBrightness { screen?.brightness = orig }
         }
         .task {
@@ -790,9 +846,9 @@ struct NovelReaderView: View {
                 .accessibilityLabel("返回")
                 .accessibilityIdentifier("novel.back")
                 Spacer(minLength: 0)
-                if book.isWeb {
-                    HStack(spacing: 8) {
-                        NovelTranslationButton(style: .glass)
+                HStack(spacing: 8) {
+                    NovelTranslationButton(style: .glass)
+                    if book.isWeb {
                         HStack(spacing: 0) {
                             if let src = currentSource, LegadoReview.isEnabled(src) {
                                 Button { showReviews = true } label: {
@@ -1457,12 +1513,16 @@ struct NovelReaderView: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title(speaker.chapter)).dsFont(16, .semibold, relativeTo: .headline).foregroundStyle(pal.ink).lineLimit(1)
-                    Text(!speaker.active ? "未开始" : speaker.paused ? "已暂停" : "正在朗读 · 读到的句子会高亮")
+                    Text((isSpeechPreparing || speaker.isPreparing) ? "正在准备语音" : !speaker.active ? "未开始" : speaker.paused ? "已暂停" : "正在朗读 · 读到的句子会高亮")
                         .font(.system(size: 12)).foregroundStyle(pal.secondary)
                         .accessibilityIdentifier("novel.listen.state")
+                    if let message: String = speechError ?? speaker.speechError {
+                        Text(message).font(.system(size: 11)).foregroundStyle(DSTone.danger).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("novel.listen.translation.error")
+                    }
                 }
                 Spacer()
-                Button { speaker.stop(); open(nil) } label: { Text("退出听书").font(.system(size: 13, weight: .medium)).foregroundStyle(pal.secondary).padding(.horizontal, 12).frame(minHeight: 32).background(Capsule().fill(fill)).contentShape(Capsule().inset(by: -6)) }
+                Button { stopListening(); open(nil) } label: { Text("退出听书").font(.system(size: 13, weight: .medium)).foregroundStyle(pal.secondary).padding(.horizontal, 12).frame(minHeight: 32).background(Capsule().fill(fill)).contentShape(Capsule().inset(by: -6)) }
                     .buttonStyle(PressScale())
                     .accessibilityIdentifier("novel.listen.stop")
             }
@@ -1502,7 +1562,7 @@ struct NovelReaderView: View {
             }
             if pluginProvider?.supports("audioPlay") == true {
                 Button {
-                    speaker.stop()
+                    stopListening()
                     open(nil)
                     showPluginAudio = true
                 } label: {
@@ -1583,7 +1643,8 @@ struct NovelReaderView: View {
             }
         }
         save(force: true)
-        if speaker.active { startListening() }
+        if speaker.active || isSpeechPreparing { startListening() }
+        else { cancelPendingSpeech() }
     }
 
     private func jump(toFraction f: Double) {
@@ -1621,22 +1682,108 @@ struct NovelReaderView: View {
         return found
     }
 
-    /// 听书 from the top of the visible page; at a chapter's end continues with the next one.
-    private func startListening() {
-        speaker.nowPlaying = (book.title, title(ref.chapter))
-        speaker.onChapterEnd = { ch in
-            guard ch + 1 < book.chapters.count else { speaker.stop(); return }
-            speaker.nowPlaying = (book.title, title(ch + 1))
-            speaker.start(chapter: ch + 1, text: store.chapterText(book, ch + 1), from: 0)
+    private func cancelPendingSpeech() {
+        speechGeneration = UUID()
+        nextChapterSpeechTask?.cancel()
+        nextChapterSpeechTask = nil
+        isSpeechPreparing = false
+        speechRequestIdentity = nil
+    }
+
+    private func stopListening() {
+        cancelPendingSpeech()
+        speaker.stop()
+    }
+
+    private func requestSpeech(chapter: Int, offset: Int, expectedPreviousChapter: Int?, startPaused: Bool? = nil) {
+        guard book.chapters.indices.contains(chapter) else { stopListening(); return }
+        cancelPendingSpeech()
+        if expectedPreviousChapter == nil && speaker.active { speaker.stop() }
+        let token: UUID = speechGeneration
+        let revision: String = translationStore.configurationRevision
+        let readingBook: NovelBook = book
+        let chapterStore: NovelStore = store
+        let translationStore: NovelTranslationStore = self.translationStore
+        let speaker: NovelSpeaker = self.speaker
+        let voiceOffset: Int = offset
+        let speechID: String = translationStore.configuration.speechModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        speaker.configureSpeechModel(
+            configuration: translationStore.configuration.configuration(for: .speech),
+            requested: !speechID.isEmpty,
+            key: translationStore.apiKey,
+            authorizationHeader: translationStore.authorizationHeader,
+            revision: revision
+        )
+        let identity: NovelSpeechRequestIdentity = NovelSpeechRequestIdentity(bookID: readingBook.id, chapter: chapter, offset: offset, expectedPreviousChapter: expectedPreviousChapter, configurationRevision: revision)
+        speechRequestIdentity = identity
+        isSpeechPreparing = true
+        speechError = nil
+        nextChapterSpeechTask = Task { @MainActor in
+            do {
+                if readingBook.isWeb && !chapterStore.isCached(readingBook, chapter) {
+                    try await NovelWebLoader.shared.load(readingBook, chapter)
+                }
+                try Task.checkCancellation()
+                guard speechGeneration == token,
+                      speechRequestIdentity == identity,
+                      identity.accepts(bookID: book.id, currentChapter: ref.chapter, configurationRevision: translationStore.configurationRevision, speakerActive: speaker.active, speakerChapter: speaker.chapter) else { return }
+                let original: String = chapterStore.chapterText(readingBook, chapter)
+                guard !original.isEmpty else { throw NovelTranslationError.invalidResponse }
+                let translationEnabled: Bool = translationStore.readerEnabled
+                let cachedTranslation: String? = translationStore.cachedText(book: readingBook, chapter: chapter, original: original)
+                let sourceForOffset: String = cachedTranslation ?? (chapter == ref.chapter ? activeTranslationText : nil) ?? original
+                var translated: String? = cachedTranslation
+                if translationEnabled && translated == nil {
+                    guard translationStore.isEnabled else { throw NovelTranslationError.notConfigured }
+                    _ = await translationStore.translateAndCache(book: readingBook, chapter: chapter, original: original, isPrefetch: false)
+                    try Task.checkCancellation()
+                    guard speechGeneration == token,
+                          speechRequestIdentity == identity,
+                          identity.accepts(bookID: book.id, currentChapter: ref.chapter, configurationRevision: translationStore.configurationRevision, speakerActive: speaker.active, speakerChapter: speaker.chapter) else { return }
+                    translated = translationStore.cachedText(book: readingBook, chapter: chapter, original: original)
+                }
+                guard let text: String = NovelTranslationText.speechText(original: original, translated: translated, translationEnabled: translationEnabled) else {
+                    throw NovelTranslationError.invalidResponse
+                }
+                try Task.checkCancellation()
+                guard speechGeneration == token,
+                      speechRequestIdentity == identity,
+                      identity.accepts(bookID: book.id, currentChapter: ref.chapter, configurationRevision: translationStore.configurationRevision, speakerActive: speaker.active, speakerChapter: speaker.chapter) else { return }
+                isSpeechPreparing = false
+                speechError = nil
+                speechRequestIdentity = nil
+                speaker.nowPlaying = (readingBook.title, readingBook.chapters[chapter].title)
+                let playbackOffset: Int = NovelTranslationText.mapOffset(voiceOffset, from: sourceForOffset, through: original, to: text)
+                let shouldPause: Bool = startPaused ?? (expectedPreviousChapter != nil && speaker.paused)
+                nextChapterSpeechTask = nil
+                speaker.start(chapter: chapter, text: text, from: playbackOffset, startPaused: shouldPause)
+            } catch is CancellationError {
+            } catch {
+                guard speechGeneration == token, speechRequestIdentity == identity else { return }
+                isSpeechPreparing = false
+                speechError = "本章朗读未就绪：\(error.localizedDescription)"
+                if expectedPreviousChapter != nil { speaker.stop() }
+                speechRequestIdentity = nil
+                nextChapterSpeechTask = nil
+            }
         }
-        speaker.start(chapter: ref.chapter, text: store.chapterText(book, ref.chapter), from: offsetInChapter)
+    }
+
+    private func startListening() {
+        speaker.onChapterEnd = { chapter in
+            guard chapter + 1 < book.chapters.count else { stopListening(); return }
+            requestSpeech(chapter: chapter + 1, offset: 0, expectedPreviousChapter: chapter)
+        }
+        requestSpeech(chapter: ref.chapter, offset: offsetInChapter, expectedPreviousChapter: nil)
     }
 
     private func listenChapter(_ d: Int) {
-        let c = (speaker.active ? speaker.chapter : ref.chapter) + d
-        guard book.chapters.indices.contains(c) else { return }
-        jump(chapter: c, offset: 0, keepMenu: true)
-        startListening()
+        let baseChapter: Int = speechRequestedChapter ?? (speaker.active ? speaker.chapter : ref.chapter)
+        let chapter: Int = baseChapter + d
+        guard book.chapters.indices.contains(chapter) else { return }
+        let wasListening: Bool = speaker.active || isSpeechPreparing
+        jump(chapter: chapter, offset: 0, keepMenu: true)
+        if !wasListening { startListening() }
     }
 
     /// Keeps the page on the sentence being read (turning with the current animation when it is the next page).
@@ -1667,6 +1814,80 @@ struct NovelReaderView: View {
     }
 }
 
+
+private struct NovelTranslationReaderProgressView: View {
+  @ObservedObject private var store: NovelTranslationStore = NovelTranslationStore.shared
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  let book: NovelBook
+  let chapter: Int
+
+  private var isForegroundTranslating: Bool {
+    if case .translating = store.status { return true }
+    return false
+  }
+
+  private var hasQueueWork: Bool {
+    if case .prefetching = store.status { return true }
+    return store.readerHasPendingWork || store.readerQueueProgress != nil
+  }
+
+  private var canRetryCurrentChapter: Bool {
+    guard store.readerEnabled, store.isEnabled else { return false }
+    if case .error = store.status { return true }
+    return false
+  }
+
+  private var isVisible: Bool { isForegroundTranslating || hasQueueWork || canRetryCurrentChapter }
+
+  private var foregroundProgress: Double? {
+    guard let value: Double = store.currentProgress, value > 0 else { return nil }
+    return value
+  }
+
+  private var queueMessage: String {
+    store.activePrefetchCount > 0 ? "预译后续 \(store.activePrefetchCount) 章" : "预译后续章节"
+  }
+
+  var body: some View {
+    Group {
+      if store.readerEnabled && isVisible {
+        VStack(alignment: .trailing, spacing: 5) {
+          if isForegroundTranslating || hasQueueWork {
+            HStack(spacing: 7) {
+              if isForegroundTranslating {
+                NovelTranslationProgressRing(progress: foregroundProgress, lineWidth: 1.5, isActive: true, shape: .circle, tint: STVTheme.accent)
+                  .frame(width: 20, height: 20)
+              }
+              if hasQueueWork {
+                NovelTranslationProgressRing(progress: store.readerQueueProgress, lineWidth: 1.5, isActive: true, shape: .circle, tint: STVTheme.accentWarm)
+                  .frame(width: 16, height: 16)
+              }
+              Text(isForegroundTranslating ? "正在翻译本章" : queueMessage)
+                .font(.system(size: 11, weight: .medium)).foregroundStyle(STVTheme.text).lineLimit(1)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .liquidGlassCapsule(tone: .tinted(STVTheme.glass), interactive: false)
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("novel.translation.progress")
+          }
+          if canRetryCurrentChapter {
+              Button { store.retryCurrentChapter(book: book, chapter: chapter) } label: {
+              Label("本章翻译失败 · 重试", systemImage: "arrow.clockwise")
+                .font(.system(size: 10, weight: .medium)).foregroundStyle(DSTone.danger)
+                .padding(.horizontal, 9).padding(.vertical, 6)
+                .liquidGlassCapsule(tone: .tinted(STVTheme.glass), interactive: true)
+            }
+            .buttonStyle(PressScale(scale: 0.97))
+            .accessibilityIdentifier("novel.translation.retry")
+          }
+        }
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+      }
+    }
+    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isVisible)
+  }
+}
 
 /// WeRead's capsule slider: a full-height round thumb (optionally labelled) on a pill track. The thumb lifts while dragged.
 struct PillSlider: View {

@@ -1,5 +1,54 @@
 import SwiftUI
 
+struct NovelTranslationRoleModelPicker: View {
+  let title: String
+  let fallback: String
+  let models: [NovelTranslationModelProfile]
+  @Binding var selection: String
+  let identifier: String
+
+  private var selectedName: String {
+    models.first(where: { (profile: NovelTranslationModelProfile) -> Bool in profile.modelID == selection })?.displayName ?? fallback
+  }
+
+  var body: some View {
+    Menu {
+      Button {
+        selection = ""
+      } label: {
+        if selection.isEmpty { Label(fallback, systemImage: "checkmark") }
+        else { Text(fallback) }
+      }
+      .accessibilityIdentifier("\(identifier).option.none")
+      ForEach(models) { (profile: NovelTranslationModelProfile) in
+        Button {
+          selection = profile.modelID
+        } label: {
+          if selection == profile.modelID { Label(profile.displayName, systemImage: "checkmark") }
+          else { Text(profile.displayName) }
+        }
+        .accessibilityIdentifier("\(identifier).option.\(profile.modelID)")
+      }
+    } label: {
+      HStack(spacing: 10) {
+        Text(title).foregroundStyle(STVTheme.text)
+        Spacer(minLength: 8)
+        Text(selectedName).foregroundStyle(STVTheme.secondary).multilineTextAlignment(.trailing)
+        Image(systemName: "chevron.up.chevron.down")
+          .font(.system(size: 11, weight: .semibold)).foregroundStyle(STVTheme.tertiary)
+      }
+      .font(.system(size: 14, weight: .medium))
+      .frame(minHeight: 44)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(title)
+    .accessibilityValue(selectedName)
+    .accessibilityHint("仅修改草稿，能力来自元数据且未自动验证")
+    .accessibilityIdentifier(identifier)
+  }
+}
+
 struct NovelTranslationModelManagerView: View {
   @Environment(\.dismiss) private var dismiss
   @Binding var configuration: NovelTranslationConfiguration
@@ -20,6 +69,8 @@ struct NovelTranslationModelManagerView: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 18) {
           section("已添加模型") {
+            Text("点按列表行选择文本翻译模型；视觉与语音在翻译设置的「模型角色」中选择。所有模型共用当前接口、凭据与 API 格式，服务商名称只是元数据标签。此处的修改也需返回后保存翻译设置才会持久化。")
+              .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
             if configuration.models.isEmpty {
               Text("尚未添加模型。可从接口获取列表，也可以手动添加模型 ID。")
                 .font(.system(size: 13)).foregroundStyle(STVTheme.secondary)
@@ -127,6 +178,7 @@ struct NovelTranslationModelManagerView: View {
       .toolbar {
         ToolbarItem(placement: .confirmationAction) {
           Button("完成") { dismiss() }.fontWeight(.semibold)
+            .accessibilityIdentifier("translation.models.done")
         }
       }
       .sheet(item: $editingModel) { profile in
@@ -170,6 +222,7 @@ struct NovelTranslationModelManagerView: View {
       .buttonStyle(.plain)
       .disabled(profile.isHidden)
       .accessibilityIdentifier("translation.models.active.\(profile.modelID)")
+      .accessibilityHint("选择为文本翻译模型，仅修改草稿")
       Button { editingModel = profile } label: {
         Image(systemName: "slider.horizontal.3")
           .font(.system(size: 15, weight: .semibold))
@@ -350,7 +403,7 @@ struct NovelTranslationModelDetailView: View {
                 .accessibilityIdentifier("translation.modelDetail.name")
             }
             Divider().overlay(STVTheme.hairline)
-            fieldRow("AI 服务商") {
+            fieldRow("服务商标签") {
               TextField("服务商", text: $providerName)
                 .multilineTextAlignment(.trailing)
                 .accessibilityIdentifier("translation.modelDetail.provider")
@@ -359,7 +412,7 @@ struct NovelTranslationModelDetailView: View {
 
           section("功能特性") {
             fieldRow("上下文窗口") {
-              TextField(profile.defaultContextWindow > 0 ? String(profile.defaultContextWindow) : "自动检测", text: $contextWindow)
+              TextField(profile.defaultContextWindow > 0 ? String(profile.defaultContextWindow) : "目录值或手动填写", text: $contextWindow)
                 .keyboardType(.numberPad)
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
@@ -380,7 +433,7 @@ struct NovelTranslationModelDetailView: View {
             Text("开启后，翻译设置中的思考强度会应用到支持该参数的请求。")
               .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
           }
-          Text("将上下文窗口留空以使用自动检测的值。最大输出 Token 留空则使用服务商默认值。")
+          Text("上下文窗口留空使用目录记录值，最大输出 Token 留空使用服务商默认值；这些是元数据，不会自动探测实际能力。")
             .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
             .padding(.horizontal, 16)
           if profile.upstreamDefaults != nil {
@@ -394,11 +447,11 @@ struct NovelTranslationModelDetailView: View {
             Toggle("隐藏", isOn: $isHidden)
               .tint(STVTheme.accent)
               .accessibilityIdentifier("translation.modelDetail.hidden")
-            Text("隐藏的模型不会出现在当前模型选择器中。")
+            Text("隐藏的模型不会出现在文本、视觉或语音模型选择器中。服务商标签不改变实际请求地址。")
               .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
           }
 
-          section("输入模态") {
+          section("输入模态 · 元数据") {
             Toggle("图片输入", isOn: $supportsImageInput).tint(STVTheme.accent).accessibilityIdentifier("translation.modelDetail.imageInput")
             Divider().overlay(STVTheme.hairline)
             Toggle("PDF 输入", isOn: $supportsPDFInput).tint(STVTheme.accent).accessibilityIdentifier("translation.modelDetail.pdfInput")
@@ -406,15 +459,15 @@ struct NovelTranslationModelDetailView: View {
             Toggle("音频输入", isOn: $supportsAudioInput).tint(STVTheme.accent).accessibilityIdentifier("translation.modelDetail.audioInput")
             Divider().overlay(STVTheme.hairline)
             Toggle("视频输入", isOn: $supportsVideoInput).tint(STVTheme.accent).accessibilityIdentifier("translation.modelDetail.videoInput")
-            Text("文本输入始终启用。")
+            Text("文本输入始终启用。图片输入标记用于筛选视觉模型；标记来自目录或手动设置，不代表已经验证可用，也不会自动发起探测。")
               .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
           }
 
-          section("输出模态") {
+          section("输出模态 · 元数据") {
             Toggle("图片输出", isOn: $supportsImageOutput).tint(STVTheme.accent).accessibilityIdentifier("translation.modelDetail.imageOutput")
             Divider().overlay(STVTheme.hairline)
             Toggle("音频输出", isOn: $supportsAudioOutput).tint(STVTheme.accent).accessibilityIdentifier("translation.modelDetail.audioOutput")
-            Text("生成式输出能力仅记录在模型设置中，不会自动触发图像或音频生成请求。")
+            Text("音频输出标记用于筛选语音模型；这是能力元数据，不代表语音接口已验证可用。编辑标记不会触发生成请求，选择语音模型并主动听书后才会使用语音接口。")
               .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
           }
 

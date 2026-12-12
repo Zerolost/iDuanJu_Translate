@@ -18,6 +18,8 @@ final class AppUpdaterTests: XCTestCase {
     func testParseAndCompareVersions() {
         XCTAssertEqual(AppReleaseInfo.parseVersion("v1.0.19-release"), [1, 0, 19])
         XCTAssertEqual(AppReleaseInfo.parseVersion("1.2.3"), [1, 2, 3])
+        XCTAssertEqual(AppReleaseInfo.parseVersion("1.0.26-Translate"), [1, 0, 26])
+        XCTAssertEqual(AppReleaseInfo.parseVersion("v1.0.26-Translate"), [1, 0, 26])
         XCTAssertNil(AppReleaseInfo.parseVersion("release-only"))
         XCTAssertEqual(AppReleaseInfo.compare([1, 0, 19], [1, 0, 18]), 1)
         XCTAssertEqual(AppReleaseInfo.compare([1, 0], [1, 0, 0]), 0)

@@ -45,8 +45,13 @@ printf 'Testing SDK %s on simulator %s (%s)\n' "$SDK_VERSION" "$SIM" "$STATE"
 if [ "$STATE" != "Booted" ]; then xcrun simctl boot "$SIM" || true; fi
 python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=300)' "$SIM"
 TEST_SELECTION=(
+  -only-testing:STVTests/AppUpdaterTests
   -only-testing:STVTests/NovelTranslationClientTests
   -only-testing:STVTests/NovelTranslationStreamingTests
+  -only-testing:STVTests/NovelTranslationMultimodalTests
+  -only-testing:STVTests/NovelTranslationSpeechClientTests
+  -only-testing:STVTests/NovelSpeechSegmentsTests
+  -only-testing:STVTests/NovelSpeechPlaybackTests
   -only-testing:STVTests/NovelTranslationModelTests
   -only-testing:STVTests/NovelTranslationRuntimeTests
   -only-testing:STVTests/NovelTranslationPagerTests
@@ -54,6 +59,7 @@ TEST_SELECTION=(
   -only-testing:STVTests/MangaTranslationTests
   -only-testing:STVTests/MangaTranslationGeometryTests
   -only-testing:STVTests/MangaTranslationPolicyTests
+  -only-testing:STVTests/MangaTranslationVisionTests
   -only-testing:STVTests/MangaTranslationQueueTests
   -only-testing:STVTests/NovelReaderPerformanceTests
   -only-testing:STVUITests/MangaTranslationUITests

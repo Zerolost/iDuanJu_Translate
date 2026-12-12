@@ -3,6 +3,28 @@ import Foundation
 @testable import STV
 
 final class MangaTranslationPolicyTests: XCTestCase {
+  func testPropSideNoteAndEffectTextAreIncludedWithoutOpeningScenePrints() {
+    let texts: [String] = ["...that", "face", "DROPS", "BOOKS", "—she", "“quiet"]
+    let rects: [CGRect] = [
+      CGRect(x: 1002, y: 377, width: 182, height: 68),
+      CGRect(x: 1031, y: 450, width: 121, height: 57),
+      CGRect(x: 1091, y: 882, width: 81, height: 49),
+      CGRect(x: 400, y: 200, width: 90, height: 45),
+      CGRect(x: 600, y: 300, width: 75, height: 40),
+      CGRect(x: 700, y: 300, width: 90, height: 40)
+    ]
+    let evidence: [MangaTextEvidence] = texts.indices.map { index in MangaTextEvidence(component: index == 0 || index == 1 ? 7 : index, role: .prop) }
+    let roles: [MangaTextRole] = MangaTextPolicy.translationRoles(texts: texts, rects: rects, evidence: evidence)
+    XCTAssertTrue(roles[0].shouldTranslate)
+    XCTAssertTrue(roles[1].shouldTranslate)
+    XCTAssertTrue(roles[2].shouldTranslate)
+    XCTAssertFalse(roles[3].shouldTranslate)
+    XCTAssertTrue(roles[4].shouldTranslate)
+    XCTAssertTrue(roles[5].shouldTranslate)
+    let groups: [[Int]] = MangaTranslationGeometry.groupedTextRects(Array(rects.prefix(2)), evidence: Array(evidence.prefix(2).enumerated().map { index, item in MangaTextEvidence(component: item.component, role: roles[index]) }))
+    XCTAssertTrue(groups.contains([0, 1]))
+  }
+
   func testPixelScaleGroupingKeepsArticleAndWholeSentence() {
     let size: CGSize = CGSize(width: 1290, height: 1833)
     let pixels: [CGRect] = [

@@ -8,6 +8,11 @@ final class NovelTranslationModelTests: XCTestCase {
     let configuration: NovelTranslationConfiguration = try JSONDecoder().decode(NovelTranslationConfiguration.self, from: legacy)
     XCTAssertTrue(configuration.streamResponses)
     XCTAssertEqual(configuration.normalizedOpenAIRequestFormat, .responses)
+    XCTAssertEqual(configuration.visionModelID, "")
+    XCTAssertEqual(configuration.speechModelID, "")
+    XCTAssertEqual(configuration.normalizedMangaVisionMode, .localOCR)
+    XCTAssertEqual(configuration.visionPrompt, "")
+    XCTAssertEqual(configuration.speechVoice, "alloy")
   }
 
   func testStreamingOffAndOnSurviveConfigurationPersistence() throws {
@@ -22,6 +27,33 @@ final class NovelTranslationModelTests: XCTestCase {
     XCTAssertTrue(enabled.streamResponses)
     XCTAssertEqual(enabled, configuration)
     XCTAssertFalse(enabled == disabled)
+  }
+
+  func testModelRolesPersistAndRequireDeclaredCapabilities() throws {
+    let text: NovelTranslationModelProfile = NovelTranslationModelProfile(identifier: "text", modelID: "text-model")
+    let vision: NovelTranslationModelProfile = NovelTranslationModelProfile(identifier: "vision", modelID: "vision-model", supportsImageInput: true)
+    let speech: NovelTranslationModelProfile = NovelTranslationModelProfile(identifier: "speech", modelID: "speech-model", supportsAudioOutput: true)
+    var configuration: NovelTranslationConfiguration = NovelTranslationConfiguration(model: text.modelID, models: [text, vision, speech], visionModelID: vision.modelID, speechModelID: speech.modelID, mangaVisionMode: "visionThenText", visionPrompt: "Keep sound effects distinct.", speechVoice: "nova")
+    XCTAssertEqual(configuration.configuration(for: .text)?.model, text.modelID)
+    XCTAssertEqual(configuration.configuration(for: .vision)?.model, vision.modelID)
+    XCTAssertEqual(configuration.configuration(for: .speech)?.model, speech.modelID)
+    XCTAssertNil(configuration.configuration(for: .vision)?.visionModels.first(where: { $0.modelID == text.modelID }))
+    let encoded: Data = try JSONEncoder().encode(configuration)
+    let restored: NovelTranslationConfiguration = try JSONDecoder().decode(NovelTranslationConfiguration.self, from: encoded)
+    XCTAssertEqual(restored, configuration)
+    var changedVision: NovelTranslationModelProfile = vision
+    changedVision.supportsImageInput = false
+    configuration.upsertModel(changedVision)
+    XCTAssertEqual(configuration.visionModelID, "")
+    XCTAssertNil(configuration.configuration(for: .vision))
+    configuration.removeModel(speech.identifier)
+    XCTAssertEqual(configuration.speechModelID, "")
+    XCTAssertNil(configuration.configuration(for: .speech))
+  }
+
+  func testInvalidVisionModeFallsBackToLocalOCR() {
+    let configuration: NovelTranslationConfiguration = NovelTranslationConfiguration(mangaVisionMode: "unexpected")
+    XCTAssertEqual(configuration.normalizedMangaVisionMode, .localOCR)
   }
 
   func testLegacySingleModelMigratesAndExplicitEmptyModelsStayEmpty() throws {
