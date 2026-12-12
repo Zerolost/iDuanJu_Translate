@@ -2,6 +2,28 @@ import XCTest
 @testable import STV
 
 final class NovelTranslationModelTests: XCTestCase {
+  func testStreamingDefaultsEnabledAndLegacyConfigurationMigrates() throws {
+    XCTAssertTrue(NovelTranslationConfiguration().streamResponses)
+    let legacy: Data = Data(#"{"providerName":"OpenAI","model":"legacy-model","openAIRequestFormat":"responses"}"#.utf8)
+    let configuration: NovelTranslationConfiguration = try JSONDecoder().decode(NovelTranslationConfiguration.self, from: legacy)
+    XCTAssertTrue(configuration.streamResponses)
+    XCTAssertEqual(configuration.normalizedOpenAIRequestFormat, .responses)
+  }
+
+  func testStreamingOffAndOnSurviveConfigurationPersistence() throws {
+    var configuration: NovelTranslationConfiguration = NovelTranslationConfiguration(streamResponses: false)
+    let disabledData: Data = try JSONEncoder().encode(configuration)
+    let disabled: NovelTranslationConfiguration = try JSONDecoder().decode(NovelTranslationConfiguration.self, from: disabledData)
+    XCTAssertFalse(disabled.streamResponses)
+    XCTAssertEqual(disabled, configuration)
+    configuration.streamResponses = true
+    let enabledData: Data = try JSONEncoder().encode(configuration)
+    let enabled: NovelTranslationConfiguration = try JSONDecoder().decode(NovelTranslationConfiguration.self, from: enabledData)
+    XCTAssertTrue(enabled.streamResponses)
+    XCTAssertEqual(enabled, configuration)
+    XCTAssertFalse(enabled == disabled)
+  }
+
   func testLegacySingleModelMigratesAndExplicitEmptyModelsStayEmpty() throws {
     let legacyData: Data = Data(#"{"providerName":"OpenAI","model":"legacy-model"}"#.utf8)
     let legacy: NovelTranslationConfiguration = try JSONDecoder().decode(NovelTranslationConfiguration.self, from: legacyData)

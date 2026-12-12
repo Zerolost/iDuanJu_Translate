@@ -61,6 +61,33 @@ final class MangaTranslationUITests: XCTestCase {
     screenshot("translation-settings-single-status-preview")
   }
 
+  func testStreamingDefaultsOnAndRemainsDraftUntilExplicitSave() {
+    continueAfterFailure = false
+    launchApp()
+    openTranslationSettings()
+    let toggle: XCUIElement = app.switches["translation.settings.streaming"].firstMatch
+    XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+    reveal(toggle, in: "translation.settings.scroll", limit: 8)
+    XCTAssertEqual(toggle.value as? String, "1")
+    toggle.tap()
+    XCTAssertEqual(toggle.value as? String, "0")
+    tap("translation.settings.close")
+    let readerButton: XCUIElement = element("manga.translation")
+    XCTAssertTrue(readerButton.waitForExistence(timeout: 10))
+    readerButton.press(forDuration: 0.8)
+    XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+    reveal(toggle, in: "translation.settings.scroll", limit: 8)
+    XCTAssertEqual(toggle.value as? String, "1")
+    toggle.tap()
+    tap("translation.settings.save")
+    XCTAssertTrue(readerButton.waitForExistence(timeout: 10))
+    readerButton.press(forDuration: 0.8)
+    XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+    reveal(toggle, in: "translation.settings.scroll", limit: 8)
+    XCTAssertEqual(toggle.value as? String, "0")
+    screenshot("translation-settings-streaming-off-saved")
+  }
+
   func testMangaAllPagesSettingStaysDraftUntilExplicitSave() {
     continueAfterFailure = false
     launchApp()

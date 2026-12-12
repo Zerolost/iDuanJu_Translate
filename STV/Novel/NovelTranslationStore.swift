@@ -223,8 +223,9 @@ struct NovelTranslationConfiguration: Codable, Equatable {
   var userAgent: String
   var thinkingLevel: String
   var mangaTranslateAllPages: Bool
+  var streamResponses: Bool
 
-  init(providerName: String = "OpenAI", endpoint: String = "https://api.openai.com/v1", model: String = "gpt-4o-mini", apiFormat: String = "openai", openAIRequestFormat: String = "completions", models: [NovelTranslationModelProfile]? = nil, preset: String = "保留人物语气和情绪，译文读起来像自然的中文小说。", prompt: String = "", source: String = "自动识别", target: String = "简体中文", prefetchCount: Int = 3, userAgent: String = "Mozilla/5.0", thinkingLevel: String = "off", mangaTranslateAllPages: Bool = false) {
+  init(providerName: String = "OpenAI", endpoint: String = "https://api.openai.com/v1", model: String = "gpt-4o-mini", apiFormat: String = "openai", openAIRequestFormat: String = "completions", models: [NovelTranslationModelProfile]? = nil, preset: String = "保留人物语气和情绪，译文读起来像自然的中文小说。", prompt: String = "", source: String = "自动识别", target: String = "简体中文", prefetchCount: Int = 3, userAgent: String = "Mozilla/5.0", thinkingLevel: String = "off", mangaTranslateAllPages: Bool = false, streamResponses: Bool = true) {
     let normalizedProviderName: String = providerName.trimmingCharacters(in: .whitespacesAndNewlines)
     self.providerName = normalizedProviderName.isEmpty ? "OpenAI" : normalizedProviderName
     self.endpoint = endpoint
@@ -240,11 +241,12 @@ struct NovelTranslationConfiguration: Codable, Equatable {
     self.userAgent = userAgent
     self.thinkingLevel = thinkingLevel
     self.mangaTranslateAllPages = mangaTranslateAllPages
+    self.streamResponses = streamResponses
     normalizeModels()
   }
 
   private enum CodingKeys: String, CodingKey {
-    case providerName, endpoint, model, apiFormat, openAIRequestFormat, models, preset, prompt, source, target, prefetchCount, userAgent, thinkingLevel, mangaTranslateAllPages
+    case providerName, endpoint, model, apiFormat, openAIRequestFormat, models, preset, prompt, source, target, prefetchCount, userAgent, thinkingLevel, mangaTranslateAllPages, streamResponses
   }
 
   init(from decoder: Decoder) throws {
@@ -266,7 +268,8 @@ struct NovelTranslationConfiguration: Codable, Equatable {
       prefetchCount: try container.decodeIfPresent(Int.self, forKey: .prefetchCount) ?? 3,
       userAgent: try container.decodeIfPresent(String.self, forKey: .userAgent) ?? "Mozilla/5.0",
       thinkingLevel: try container.decodeIfPresent(String.self, forKey: .thinkingLevel) ?? "off",
-      mangaTranslateAllPages: try container.decodeIfPresent(Bool.self, forKey: .mangaTranslateAllPages) ?? false
+      mangaTranslateAllPages: try container.decodeIfPresent(Bool.self, forKey: .mangaTranslateAllPages) ?? false,
+      streamResponses: try container.decodeIfPresent(Bool.self, forKey: .streamResponses) ?? true
     )
   }
 

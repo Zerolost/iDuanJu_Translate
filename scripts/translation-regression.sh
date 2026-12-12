@@ -46,6 +46,7 @@ if [ "$STATE" != "Booted" ]; then xcrun simctl boot "$SIM" || true; fi
 python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=300)' "$SIM"
 TEST_SELECTION=(
   -only-testing:STVTests/NovelTranslationClientTests
+  -only-testing:STVTests/NovelTranslationStreamingTests
   -only-testing:STVTests/NovelTranslationModelTests
   -only-testing:STVTests/NovelTranslationRuntimeTests
   -only-testing:STVTests/NovelTranslationPagerTests

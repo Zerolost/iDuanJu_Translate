@@ -1108,6 +1108,10 @@ struct NovelTranslationSettingsView: View {
             }
             Text("选择与你的服务端兼容的请求格式；OpenAI 兼容接口也可用于第三方服务。")
               .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
+            Toggle("流式响应", isOn: draftBinding(\.streamResponses))
+              .accessibilityIdentifier("translation.settings.streaming")
+            Text("默认开启；翻译与支持的快速测试将使用流式响应，不支持流式的服务可关闭。")
+              .font(.system(size: 12)).foregroundStyle(STVTheme.secondary)
           }
 
           section("思考强度") {

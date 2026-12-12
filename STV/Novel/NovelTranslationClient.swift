@@ -187,7 +187,7 @@ struct NovelTranslationClient {
     try await request(prompt: instruction + " Translate this book listing or description. Keep its line breaks. Return only the translation.", input: text)
   }
 
-  private func url() throws -> URL {
+  private func url(stream: Bool) throws -> URL {
     guard var parts: URLComponents = URLComponents(string: config.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)), ["https", "http"].contains(parts.scheme?.lowercased() ?? ""), let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil, parts.fragment == nil, parts.query == nil else { throw NovelTranslationError.invalidEndpoint }
     var path: String = parts.path
     while path.hasSuffix("/") { path.removeLast() }
@@ -200,22 +200,27 @@ struct NovelTranslationClient {
     case .anthropic:
       if !path.hasSuffix("/messages") { path += (path.hasSuffix("/v1") ? "" : "/v1") + "/messages" }
     case .gemini:
-      if !path.hasSuffix(":generateContent") {
+      let suffix: String = stream ? ":streamGenerateContent" : ":generateContent"
+      if path.hasSuffix(":generateContent") { path = String(path.dropLast(":generateContent".count)) + suffix }
+      else if path.hasSuffix(":streamGenerateContent") { path = String(path.dropLast(":streamGenerateContent".count)) + suffix }
+      else {
         let model: String = config.model.hasPrefix("models/") ? String(config.model.dropFirst(7)) : config.model
         guard !model.isEmpty, !model.contains("/"), !model.contains(":") else { throw NovelTranslationError.invalidEndpoint }
-        path += (path.hasSuffix("/v1beta") || path.hasSuffix("/v1") ? "" : "/v1beta") + "/models/" + model + ":generateContent"
+        path += (path.hasSuffix("/v1beta") || path.hasSuffix("/v1") ? "" : "/v1beta") + "/models/" + model + suffix
       }
+      if stream { parts.queryItems = [URLQueryItem(name: "alt", value: "sse")] }
     }
     parts.path = path
     guard let url: URL = parts.url else { throw NovelTranslationError.invalidEndpoint }
     return url
   }
 
-  private func authorizedRequest() throws -> URLRequest {
-    var request: URLRequest = URLRequest(url: try url())
+  private func authorizedRequest(stream: Bool) throws -> URLRequest {
+    var request: URLRequest = URLRequest(url: try url(stream: stream))
     request.httpMethod = "POST"
     request.timeoutInterval = 45
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.setValue(stream ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
     let agent: String = config.userAgent.trimmingCharacters(in: .whitespacesAndNewlines)
     request.setValue(agent.isEmpty ? "Mozilla/5.0" : agent, forHTTPHeaderField: "User-Agent")
     let customAuthorization: String = authorizationHeader.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -242,11 +247,11 @@ struct NovelTranslationClient {
 
   func makeRequest(prompt: String, input: String) throws -> URLRequest {
     guard !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw NovelTranslationError.notConfigured }
-    var request: URLRequest = try authorizedRequest()
+    var request: URLRequest = try authorizedRequest(stream: config.streamResponses)
     let thinking = config.thinkingLevel.lowercased()
     let thinkingEnabled = ["low", "medium", "high"].contains(thinking)
     let thinkingBudget = thinking == "high" ? 4096 : thinking == "medium" ? 2048 : 1024
-    let body: [String: Any]
+    var body: [String: Any]
     switch config.normalizedFormat {
     case .openai:
       let profile = config.activeModelProfile
@@ -294,6 +299,7 @@ struct NovelTranslationClient {
       if !generation.isEmpty { payload["generationConfig"] = generation }
       body = payload
     }
+    if config.normalizedFormat != .gemini { body["stream"] = config.streamResponses }
     request.httpBody = try JSONSerialization.data(withJSONObject: body)
     return request
   }
@@ -486,14 +492,17 @@ struct NovelTranslationClient {
 
   func responseText(_ data: Data) throws -> String {
     guard let root: [String: Any] = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw NovelTranslationError.invalidResponse }
+    if let error: Any = root["error"], !(error is NSNull) { throw NovelTranslationError.invalidResponse }
     let value: String?
     switch config.normalizedFormat {
     case .openai:
       switch config.normalizedOpenAIRequestFormat {
       case .completions:
         let first: [String: Any]? = (root["choices"] as? [[String: Any]])?.first
-        guard (first?["finish_reason"] as? String) != "length" else { throw NovelTranslationError.invalidResponse }
-        value = (first?["message"] as? [String: Any])?["content"] as? String
+        guard !["length", "content_filter"].contains(first?["finish_reason"] as? String ?? "") else { throw NovelTranslationError.invalidResponse }
+        let message: [String: Any] = first?["message"] as? [String: Any] ?? [:]
+        if let refusal: String = message["refusal"] as? String, !refusal.isEmpty { throw NovelTranslationError.invalidResponse }
+        value = message["content"] as? String
       case .responses:
         let status = root["status"] as? String
         let incompleteValue: Any? = root["incomplete_details"]
@@ -695,13 +704,16 @@ enum NovelTranslationCapabilityProbe {
         payload["contents"] = [["role": "user", "parts": [["inline_data": ["mime_type": mime, "data": base64]], ["text": id == "imageInput" ? imagePrompt : pdfPrompt]]]]
         payload["generationConfig"] = ["maxOutputTokens": 192]
       }
-      return .request(try probeRequest(payload))
+      return .request(try probeRequest(payload, stream: id == "imageOutput" ? false : config.streamResponses))
     }
   }
 
-  private func probeRequest(_ body: [String: Any]) throws -> URLRequest {
-    var request: URLRequest = try authorizedRequest()
-    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+  private func probeRequest(_ body: [String: Any], stream: Bool? = nil) throws -> URLRequest {
+    let streaming: Bool = stream ?? config.streamResponses
+    var payload: [String: Any] = body
+    if config.normalizedFormat != .gemini { payload["stream"] = streaming }
+    var request: URLRequest = try authorizedRequest(stream: streaming)
+    request.httpBody = try JSONSerialization.data(withJSONObject: payload)
     return request
   }
 
@@ -746,19 +758,55 @@ enum NovelTranslationCapabilityProbe {
 
   private func checkedData(_ request: URLRequest) async throws -> Data {
     try Task.checkCancellation()
+    let streaming: Bool = request.value(forHTTPHeaderField: "Accept") == "text/event-stream"
+    #if !canImport(FoundationNetworking)
+    if streaming {
+      let (bytes, response): (URLSession.AsyncBytes, URLResponse) = try await session.bytes(for: request, delegate: NovelTranslationRedirects())
+      defer { bytes.task.cancel() }
+      try Task.checkCancellation()
+      guard let http: HTTPURLResponse = response as? HTTPURLResponse else { throw NovelTranslationError.invalidResponse }
+      guard (200..<300).contains(http.statusCode) else { throw NovelTranslationError.http(http.statusCode) }
+      return try await withTaskCancellationHandler {
+        var body: NovelTranslationResponseBody = NovelTranslationResponseBody(configuration: config, contentType: http.value(forHTTPHeaderField: "Content-Type") ?? "")
+        var chunk: Data = Data()
+        chunk.reserveCapacity(16384)
+        for try await byte: UInt8 in bytes {
+          chunk.append(byte)
+          if byte == 10 || byte == 13 || chunk.count >= 16384 {
+            try Task.checkCancellation()
+            try body.append(chunk)
+            chunk.removeAll(keepingCapacity: true)
+          }
+        }
+        try Task.checkCancellation()
+        if !chunk.isEmpty { try body.append(chunk) }
+        let data: Data = try body.finish()
+        try Task.checkCancellation()
+        return data
+      } onCancel: {
+        bytes.task.cancel()
+      }
+    }
+    #endif
     let (data, response): (Data, URLResponse) = try await session.data(for: request)
     try Task.checkCancellation()
     guard let http: HTTPURLResponse = response as? HTTPURLResponse else { throw NovelTranslationError.invalidResponse }
     guard (200..<300).contains(http.statusCode) else { throw NovelTranslationError.http(http.statusCode) }
+    if streaming {
+      var body: NovelTranslationResponseBody = NovelTranslationResponseBody(configuration: config, contentType: http.value(forHTTPHeaderField: "Content-Type") ?? "")
+      try body.append(data)
+      let result: Data = try body.finish()
+      try Task.checkCancellation()
+      return result
+    }
     return data
   }
 
   private func request(prompt: String, input: String) async throws -> String {
+    let request: URLRequest = try makeRequest(prompt: prompt, input: input)
+    let data: Data = try await checkedData(request)
+    let text: String = try responseText(data)
     try Task.checkCancellation()
-    let (data, response): (Data, URLResponse) = try await session.data(for: makeRequest(prompt: prompt, input: input))
-    try Task.checkCancellation()
-    guard let http: HTTPURLResponse = response as? HTTPURLResponse else { throw NovelTranslationError.invalidResponse }
-    guard (200..<300).contains(http.statusCode) else { throw NovelTranslationError.http(http.statusCode) }
-    return try responseText(data)
+    return text
   }
 }
