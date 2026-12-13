@@ -28,7 +28,7 @@ jobs:
     name: unsigned iOS package
     needs: translation-validation
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: maxim-lobanov/setup-xcode@v1
@@ -82,7 +82,7 @@ jobs:
     name: native translation regression
     needs: repository-validation
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: maxim-lobanov/setup-xcode@v1
