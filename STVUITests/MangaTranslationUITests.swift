@@ -5,6 +5,7 @@ final class MangaTranslationUITests: XCTestCase {
 
   private func launchApp(translationTestAPIKey: String? = nil) {
     app = XCUIApplication()
+    app.launchArguments += ["-stv.onboarding.done", "YES"]
     app.launchEnvironment["STV_HERO_STILL"] = "1"
     app.launchEnvironment["STV_HOME_TAB"] = "manga"
     app.launchEnvironment["STV_MANGA_FIXTURE"] = "1"
@@ -24,6 +25,36 @@ final class MangaTranslationUITests: XCTestCase {
     XCTAssertTrue(target.waitForExistence(timeout: 15))
     scrollTo(target, in: scrollViewIdentifier)
     target.tap()
+  }
+
+  private func openFirstManga() {
+    let card: XCUIElement = element("manga.cell.fx0")
+    guard card.waitForExistence(timeout: 15) else {
+      screenshot("translation-manga-grid-missing")
+      XCTFail("manga.cell.fx0 missing")
+      return
+    }
+    if !card.isHittable {
+      let skip: XCUIElement = app.buttons["跳过"].firstMatch
+      if app.staticTexts["快速上手"].exists, skip.exists, skip.isHittable {
+        skip.tap()
+      }
+      let ready: XCTNSPredicateExpectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: card)
+      if XCTWaiter().wait(for: [ready], timeout: 5) != .completed {
+        screenshot("translation-manga-grid-obstructed")
+        let frame: CGRect = app.frame
+        for _: Int in 0..<3 {
+          if card.isHittable { break }
+          let rect: CGRect = card.frame
+          if rect.minX >= frame.maxX { app.swipeLeft() }
+          else if rect.maxX <= frame.minX { app.swipeRight() }
+          else { break }
+        }
+        scrollTo(card)
+      }
+    }
+    XCTAssertTrue(card.isHittable, "manga.cell.fx0")
+    card.tap()
   }
 
   private func screenshot(_ name: String) {
@@ -118,7 +149,7 @@ final class MangaTranslationUITests: XCTestCase {
   func testVerticalScrollRoundTripAndChromeVisibility() {
     continueAfterFailure = false
     launchApp()
-    tap("manga.cell.fx0")
+    openFirstManga()
     let favorite = element("manga.favorite")
     XCTAssertTrue(favorite.waitForExistence(timeout: 10))
     XCTAssertTrue(favorite.isHittable)
@@ -177,7 +208,7 @@ final class MangaTranslationUITests: XCTestCase {
   func testTranslationModelSettingsExposeProtocolAndPerModelCapabilities() {
     continueAfterFailure = false
     launchApp()
-    tap("manga.cell.fx0")
+    openFirstManga()
     tap("manga.read")
     let translation: XCUIElement = element("manga.translation")
     XCTAssertTrue(translation.waitForExistence(timeout: 10))
@@ -266,7 +297,7 @@ final class MangaTranslationUITests: XCTestCase {
   }
 
   private func openTranslationSettings() {
-    tap("manga.cell.fx0")
+    openFirstManga()
     tap("manga.read")
     let translation: XCUIElement = element("manga.translation")
     XCTAssertTrue(translation.waitForExistence(timeout: 10))
