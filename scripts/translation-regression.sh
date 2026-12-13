@@ -5,7 +5,15 @@ RESULT="$VALIDATION_DIR/tests.xcresult"
 SUMMARY="$READABLE_DIR/test-results-summary.json"
 ATTACHMENTS="$READABLE_DIR/attachments"
 mkdir -p "$VALIDATION_DIR" "$READABLE_DIR" "$ATTACHMENTS"
-exec > >(tee "$VALIDATION_DIR/tests.log") 2>&1
+PHASE="${1:-all}"
+case "$PHASE" in
+  build|test|all) ;;
+  *) exit 2 ;;
+esac
+exec > >(tee -a "$VALIDATION_DIR/tests.log" | python3 -u -c 'import sys,re
+pattern = re.compile(r"^Test (Suite|Case)|^Testing |^Executed |^[*][*]|error:|failed|^STV:|^Resolved source packages|^Resolve Package Graph|^Fetching |fatal error|^Build target|^Ld ")
+for line in sys.stdin:
+  if pattern.search(line): print(line[:1200].rstrip())') 2>&1
 finish_validation() {
   local status=$?
   trap - EXIT
@@ -27,7 +35,7 @@ finish_validation() {
   exit "$status"
 }
 trap finish_validation EXIT
-xcodegen generate
+if [[ "$PHASE" != test ]]; then xcodegen generate; fi
 SDK_VERSION=$(xcrun --sdk iphonesimulator --show-sdk-version)
 SIM_INFO=$(xcrun simctl list devices available -j | python3 -c 'import json,re,sys; sdk=tuple(map(int,sys.argv[1].split("."))); data=json.load(sys.stdin); choices=[]
 for runtime,devices in data.get("devices",{}).items():
@@ -68,13 +76,22 @@ TEST_SELECTION=(
 if [ -f STVTests/NovelMetadataPipelineTests.swift ]; then
   TEST_SELECTION+=(-only-testing:STVTests/NovelMetadataPipelineTests)
 fi
+ACTION=test
+if [[ "$PHASE" == build ]]; then
+  ACTION=build-for-testing
+  RESULT="$VALIDATION_DIR/build.xcresult"
+  trap - EXIT
+elif [[ "$PHASE" == test ]]; then
+  ACTION=test-without-building
+fi
+printf 'STV: %s on %s\n' "$ACTION" "$SIM"
 xcodebuild \
   -project STV.xcodeproj \
   -scheme STV \
   -configuration Debug \
   -destination "platform=iOS Simulator,id=$SIM" \
   -derivedDataPath DerivedDataRelease \
-  -resultBundlePath "$RUNNER_TEMP/translation-validation/tests.xcresult" \
+  -resultBundlePath "$RESULT" \
   CODE_SIGNING_ALLOWED=YES \
   CODE_SIGN_IDENTITY=- \
   CODE_SIGNING_REQUIRED=NO \
@@ -85,4 +102,4 @@ xcodebuild \
   -test-timeouts-enabled YES \
   -maximum-test-execution-time-allowance 180 \
   "${TEST_SELECTION[@]}" \
-  test
+  "$ACTION"

@@ -27,7 +27,7 @@ jobs:
   ios:
     name: unsigned iOS package
     needs: translation-validation
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -35,14 +35,14 @@ jobs:
         with:
           xcode-version: latest-stable
       - name: Install XcodeGen
-        run: brew install xcodegen
-      - uses: actions/cache@v4
+        run: command -v xcodegen || brew install xcodegen
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/Library/Caches/org.swift.swiftpm
             DerivedDataRelease/SourcePackages
-          key: ${{ runner.os }}-swift-packages-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
-          restore-keys: ${{ runner.os }}-swift-packages-
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-resolved-v2-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-swift-resolved-v2-
       - name: Build unsigned IPA
         env:
           STV_RUN_TESTS: '0'
@@ -62,13 +62,13 @@ jobs:
           path: ${{ runner.temp }}/dist/logs/*.log
           if-no-files-found: ignore
       - name: Save resolved Swift packages
-        if: always()
+        if: success() && hashFiles('DerivedDataRelease/SourcePackages/checkouts/**/Package.swift') != ''
         uses: actions/cache/save@v4
         with:
           path: |
             ~/Library/Caches/org.swift.swiftpm
             DerivedDataRelease/SourcePackages
-          key: ${{ runner.os }}-swift-packages-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-resolved-v2-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
       - uses: actions/upload-artifact@v4
         with:
           name: ios-unsigned
@@ -81,7 +81,7 @@ jobs:
   translation-validation:
     name: native translation regression
     needs: repository-validation
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -89,25 +89,28 @@ jobs:
         with:
           xcode-version: latest-stable
       - name: Install XcodeGen
-        run: brew install xcodegen
-      - uses: actions/cache@v4
+        run: command -v xcodegen || brew install xcodegen
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/Library/Caches/org.swift.swiftpm
             DerivedDataRelease/SourcePackages
-          key: ${{ runner.os }}-swift-packages-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
-          restore-keys: ${{ runner.os }}-swift-packages-
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-resolved-v2-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-swift-resolved-v2-
       - name: Restore native build cache
         uses: actions/cache/restore@v4
         with:
           path: |
             DerivedDataRelease/Build
             DerivedDataRelease/ModuleCache.noindex
-          key: intel-native-build-v1-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}-${{ github.sha }}
+          key: ${{ runner.arch }}-native-build-v2-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}-${{ github.sha }}
           restore-keys: |
-            intel-native-build-v1-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}-
+            ${{ runner.arch }}-native-build-v2-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}-
+      - name: Compile application and all native tests
+        run: bash scripts/translation-regression.sh build
       - name: Run translation and reader regressions
-        run: bash scripts/translation-regression.sh
+        timeout-minutes: 45
+        run: bash scripts/translation-regression.sh test
       - name: Require all native tests without skips
         run: python3 scripts/verify-translation-results.py "$RUNNER_TEMP/translation-readable"
       - name: Save native build cache
@@ -117,15 +120,15 @@ jobs:
           path: |
             DerivedDataRelease/Build
             DerivedDataRelease/ModuleCache.noindex
-          key: intel-native-build-v1-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}-${{ github.sha }}
+          key: ${{ runner.arch }}-native-build-v2-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}-${{ github.sha }}
       - name: Save native resolved Swift packages
-        if: always()
+        if: success() && hashFiles('DerivedDataRelease/SourcePackages/checkouts/**/Package.swift') != ''
         uses: actions/cache/save@v4
         with:
           path: |
             ~/Library/Caches/org.swift.swiftpm
             DerivedDataRelease/SourcePackages
-          key: ${{ runner.os }}-swift-packages-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-resolved-v2-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
       - name: Upload native validation evidence
         if: always()
         uses: actions/upload-artifact@v4

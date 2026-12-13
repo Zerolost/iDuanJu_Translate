@@ -9,10 +9,14 @@ final class NovelTranslationRuntimeTests: XCTestCase {
     let gate = RuntimeGate()
     let store = makeStore(spy: spy, translateGate: gate)
     let book = try makeBook(chapters: 12)
-    defer { NovelStore.shared.remove(book) }
+    defer {
+      store.cancelPrefetch(book: book)
+      for chapter in book.chapters.indices { gate.open(chapter) }
+      NovelStore.shared.remove(book)
+    }
 
     store.prefetch(book: book, around: 0)
-    try await waitUntil { spy.translationCount(0) == 1 && spy.translationCount(2) == 1 }
+    try await waitUntil { spy.translationCount(0) == 1 && spy.translationCount(1) == 1 && spy.translationCount(2) == 1 }
     XCTAssertEqual(store.currentProgress ?? -1, 0)
     XCTAssertEqual(spy.loadedChapters, [0, 1, 2])
 
@@ -24,6 +28,7 @@ final class NovelTranslationRuntimeTests: XCTestCase {
     let chapterOne = "orig-1"
     try await waitUntil { store.storedText(book: book, chapter: 1, original: chapterOne) != nil }
     XCTAssertEqual(spy.translationCount(1), 1)
+    try await waitUntil { spy.cancelledChapters.contains(0) }
     XCTAssertEqual(spy.cancelledChapters, [0])
     try await waitUntil { store.currentProgress == nil }
   }
@@ -56,7 +61,11 @@ final class NovelTranslationRuntimeTests: XCTestCase {
     let gate = RuntimeGate()
     let store = makeStore(spy: spy, loadGate: gate)
     let book = try makeBook(chapters: 12)
-    defer { NovelStore.shared.remove(book) }
+    defer {
+      store.cancelPrefetch(book: book)
+      for chapter in book.chapters.indices { gate.open(chapter) }
+      NovelStore.shared.remove(book)
+    }
 
     store.prefetch(book: book, around: 0)
     try await waitUntil { spy.loadCount(0) == 1 && spy.loadCount(1) == 1 && spy.loadCount(2) == 1 }
@@ -115,7 +124,7 @@ final class NovelTranslationRuntimeTests: XCTestCase {
 
     store.prefetch(book: book, around: 0)
     try await waitUntil { spy.translationCount(1) == 1 }
-    try await waitUntil { store.activePrefetchCount < 3 }
+    try await waitUntil { !store.readerHasPendingWork && store.activePrefetchCount < 3 }
     XCTAssertNil(store.storedText(book: book, chapter: 1, original: "orig-1"))
     store.prefetch(book: book, around: 0)
     try await Task.sleep(nanoseconds: 40_000_000)
@@ -133,7 +142,11 @@ final class NovelTranslationRuntimeTests: XCTestCase {
     let gate = RuntimeGate()
     let store = makeStore(spy: spy, translateGate: gate, progressSteps: [0.5])
     let book = try makeBook(chapters: 7)
-    defer { NovelStore.shared.remove(book) }
+    defer {
+      store.cancelPrefetch(book: book)
+      for chapter in book.chapters.indices { gate.open(chapter) }
+      NovelStore.shared.remove(book)
+    }
 
     store.prefetch(book: book, around: 0)
     try await waitUntil { spy.translationCount(0) == 1 && spy.translationCount(1) == 1 && spy.translationCount(2) == 1 }
@@ -164,7 +177,7 @@ final class NovelTranslationRuntimeTests: XCTestCase {
     try await waitUntil { spy.loadCount(0) == 2 }
     for chapter in 0..<8 { gate.open(chapter) }
     try await waitUntil { store.storedText(book: book, chapter: 0, original: "orig-0") != nil }
-    try await waitUntil { !store.readerHasPendingWork }
+    try await waitUntil { !store.readerHasPendingWork && store.currentProgress == nil }
     XCTAssertEqual(spy.translationCount(0), 1, "the cancelled loader must not launch a stale translation")
     XCTAssertNil(store.currentProgress)
     XCTAssertNil(store.readerQueueProgress)
