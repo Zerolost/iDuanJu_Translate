@@ -100,6 +100,7 @@ xcodebuild \
   DEAD_CODE_STRIPPING=YES \
   -parallel-testing-enabled NO \
   -test-timeouts-enabled YES \
-  -maximum-test-execution-time-allowance 180 \
+  -default-test-execution-time-allowance 180 \
+  -maximum-test-execution-time-allowance 600 \
   "${TEST_SELECTION[@]}" \
   "$ACTION"

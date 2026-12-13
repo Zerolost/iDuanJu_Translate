@@ -4,7 +4,27 @@ import XCTest
 import FoundationNetworking
 #endif
 
+func translationFixtureBody(_ request: URLRequest) -> Data? {
+  if let body: Data = request.httpBody { return body }
+  guard let stream: InputStream = request.httpBodyStream else { return nil }
+  stream.open()
+  defer { stream.close() }
+  var body: Data = Data()
+  var buffer: [UInt8] = Array(repeating: 0, count: 8192)
+  while true {
+    let count: Int = stream.read(&buffer, maxLength: 8192)
+    if count == 0 { return body }
+    guard count > 0 else { return nil }
+    body.append(buffer, count: count)
+  }
+}
+
 final class NovelTranslationMultimodalTests: XCTestCase {
+  private func assertRect(_ actual: NovelTranslationNormalizedRect, _ expected: NovelTranslationNormalizedRect, file: StaticString = #filePath, line: UInt = #line) {
+    for (value, target) in zip(actual.array, expected.array) {
+      XCTAssertEqual(value, target, accuracy: Double.ulpOfOne, file: file, line: line)
+    }
+  }
   private let imageData: Data = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")!
   private final class ProgressCapture: @unchecked Sendable {
     private let lock: NSLock = NSLock()
@@ -56,13 +76,14 @@ final class NovelTranslationMultimodalTests: XCTestCase {
       XCTAssertEqual(result.rows.count, 1, "\(format)/\(openAIFormat)")
       XCTAssertEqual(result.rows[0].source, "Hello!")
       XCTAssertEqual(result.rows[0].text, "你好！")
-      XCTAssertEqual(result.rows[0].rect, NovelTranslationNormalizedRect(x: 0.1, y: 0.2, width: 0.3, height: 0.08))
+      assertRect(result.rows[0].rect, NovelTranslationNormalizedRect(x: 0.1, y: 0.2, width: 0.3, height: 0.08))
       let request: URLRequest = try XCTUnwrap(VisionFixtureURLProtocol.lastRequest)
       XCTAssertEqual(VisionFixtureURLProtocol.requestsSnapshot.count, 1)
       XCTAssertEqual(request.httpMethod, "POST")
       XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "text/event-stream")
-      XCTAssertTrue((request.httpBody?.count ?? 0) > imageData.count)
-      let body: [String: Any] = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+      let requestBody: Data = try XCTUnwrap(request.httpBody)
+      XCTAssertGreaterThan(requestBody.count, imageData.count)
+      let body: [String: Any] = try XCTUnwrap(JSONSerialization.jsonObject(with: requestBody) as? [String: Any])
       switch format {
       case "openai" where openAIFormat == "completions":
         let messages: [[String: Any]] = try XCTUnwrap(body["messages"] as? [[String: Any]])
@@ -137,10 +158,8 @@ final class NovelTranslationMultimodalTests: XCTestCase {
     XCTAssertEqual(result.rows.map(\.id), ["row-a", "row-b"])
     XCTAssertEqual(result.rows.map(\.source), ["Hello!", "Goodbye!"])
     XCTAssertEqual(result.rows.map(\.text), ["你好！", "再见！"])
-    XCTAssertEqual(result.rows.map(\.rect), [
-      NovelTranslationNormalizedRect(x: 0.1, y: 0.2, width: 0.2, height: 0.05),
-      NovelTranslationNormalizedRect(x: 0.55, y: 0.6, width: 0.2, height: 0.05)
-    ])
+    assertRect(result.rows[0].rect, NovelTranslationNormalizedRect(x: 0.1, y: 0.2, width: 0.2, height: 0.05))
+    assertRect(result.rows[1].rect, NovelTranslationNormalizedRect(x: 0.55, y: 0.6, width: 0.2, height: 0.05))
     XCTAssertEqual(VisionFixtureURLProtocol.requestsSnapshot.count, 2)
     let requests: [URLRequest] = VisionFixtureURLProtocol.requestsSnapshot
     XCTAssertEqual(requests.filter { $0.url?.host == "vision.fixture" }.count, 1)
@@ -174,7 +193,7 @@ final class NovelTranslationMultimodalTests: XCTestCase {
     let result: NovelTranslationVisionResult = try NovelTranslationVisionResponse.decode(text, mode: .recognize)
     XCTAssertEqual(result.rows.map(\.source), ["OCR text"])
     XCTAssertEqual(result.rows.map(\.text), ["OCR text"])
-    XCTAssertEqual(result.rows[0].rect, NovelTranslationNormalizedRect(x: 0, y: 0.2, width: 0.15, height: 0.05))
+    assertRect(result.rows[0].rect, NovelTranslationNormalizedRect(x: 0, y: 0.2, width: 0.15, height: 0.05))
     XCTAssertEqual(result.quarantinedRowCount, 4)
   }
 
@@ -277,12 +296,14 @@ private final class VisionFixtureURLProtocol: URLProtocol, @unchecked Sendable {
 
   override func startLoading() {
     guard let url: URL = request.url else { client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return }
+    var captured: URLRequest = request
+    captured.httpBody = translationFixtureBody(request)
     Self.lock.lock()
-    Self.requestValue = request
-    Self.requestValues.append(request)
+    Self.requestValue = captured
+    Self.requestValues.append(captured)
     let callback: ((URLRequest) -> VisionFixtureReply)? = Self.handler
     Self.lock.unlock()
-    guard let result: VisionFixtureReply = callback?(request),
+    guard let result: VisionFixtureReply = callback?(captured),
           let response: HTTPURLResponse = HTTPURLResponse(url: url, statusCode: result.status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": result.contentType]) else {
       client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
       return

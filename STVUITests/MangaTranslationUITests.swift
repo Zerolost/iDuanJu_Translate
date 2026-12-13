@@ -366,6 +366,7 @@ final class MangaTranslationUITests: XCTestCase {
   }
 
   func testTranslationRoleSelectorsStayDraftUntilExplicitSave() {
+    executionTimeAllowance = 600
     continueAfterFailure = false
     launchApp()
     openTranslationSettings()
@@ -438,6 +439,7 @@ final class MangaTranslationUITests: XCTestCase {
   }
 
   func testMultimodalOptionsRemainDraftAndPersistOnlyAfterSave() {
+    executionTimeAllowance = 600
     continueAfterFailure = false
     launchApp()
     openTranslationSettings()

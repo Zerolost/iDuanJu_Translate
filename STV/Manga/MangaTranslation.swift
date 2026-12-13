@@ -824,54 +824,72 @@ enum MangaTextRecognizer {
 }
 
 enum MangaTranslationRenderer {
-    static func pixelRect(_ normalized: CGRect, in size: CGSize) -> CGRect {
-        guard normalized.minX.isFinite, normalized.minY.isFinite, normalized.width.isFinite, normalized.height.isFinite,
-              size.width > 0, size.height > 0, normalized.width > 0, normalized.height > 0 else { return .zero }
-        let clipped = normalized.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-        guard !clipped.isNull else { return .zero }
-        return CGRect(x: clipped.minX * size.width, y: clipped.minY * size.height, width: clipped.width * size.width, height: clipped.height * size.height)
-    }
+  static func pixelRect(_ normalized: CGRect, in size: CGSize) -> CGRect {
+    guard normalized.minX.isFinite, normalized.minY.isFinite, normalized.width.isFinite, normalized.height.isFinite,
+          size.width > 0, size.height > 0, normalized.width > 0, normalized.height > 0 else { return .zero }
+    let clipped: CGRect = normalized.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+    guard !clipped.isNull else { return .zero }
+    return CGRect(x: clipped.minX * size.width, y: clipped.minY * size.height, width: clipped.width * size.width, height: clipped.height * size.height)
+  }
 
-    static func isSafeTextRect(_ rect: CGRect) -> Bool {
-        rect.minX.isFinite && rect.minY.isFinite && rect.width.isFinite && rect.height.isFinite &&
-        rect.minX >= 0 && rect.minY >= 0 && rect.maxX <= 1 && rect.maxY <= 1 &&
-        rect.width > 0 && rect.height > 0 && rect.width * rect.height <= 0.075 &&
-        min(rect.width, rect.height) <= 0.22 && max(rect.width, rect.height) <= 0.85
-    }
+  static func isSafeTextRect(_ rect: CGRect) -> Bool {
+    rect.minX.isFinite && rect.minY.isFinite && rect.width.isFinite && rect.height.isFinite &&
+    rect.minX >= 0 && rect.minY >= 0 && rect.maxX <= 1 && rect.maxY <= 1 &&
+    rect.width > 0 && rect.height > 0 && rect.width * rect.height <= 0.075 &&
+    min(rect.width, rect.height) <= 0.22 && max(rect.width, rect.height) <= 0.85
+  }
 
-    static func render(_ source: UIImage, regions: [MangaTranslationRegion]) throws -> UIImage {
-        try Task.checkCancellation()
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = source.scale
-        format.opaque = true
-        var accepted: [CGRect] = []
-        return UIGraphicsImageRenderer(size: source.size, format: format).image { context in
-            source.draw(in: CGRect(origin: .zero, size: source.size))
-            for region in regions.sorted(by: { $0.rect.width * $0.rect.height < $1.rect.width * $1.rect.height }) {
-                guard isSafeTextRect(region.rect), let erase = region.eraseImage else { continue }
-                let rect: CGRect = pixelRect(region.rect, in: source.size)
-                guard !accepted.contains(where: { $0.intersects(rect) }) else { continue }
-                let inset: CGFloat = min(1, min(rect.width, rect.height) * 0.04)
-                let textRect: CGRect = rect.insetBy(dx: inset, dy: inset)
-                guard let layout: MangaTextLayout = MangaTextLayout.fit(region.text, in: textRect.size, maximumFontSize: min(64, max(2, min(textRect.height * 0.78, textRect.width * 0.85)))) else { continue }
-                accepted.append(rect)
-                context.cgContext.saveGState()
-                context.cgContext.clip(to: rect)
-                erase.draw(in: rect)
-                let font: UIFont = UIFont.systemFont(ofSize: layout.fontSize, weight: .medium)
-                let paragraph: NSMutableParagraphStyle = NSMutableParagraphStyle()
-                paragraph.alignment = .center
-                paragraph.lineBreakMode = .byClipping
-                paragraph.lineSpacing = 0
-                let attributes: [NSAttributedString.Key: Any] = [.foregroundColor: region.foreground, .paragraphStyle: paragraph, .font: font]
-                let lineHeight: CGFloat = font.lineHeight + paragraph.lineSpacing
-                let textHeight: CGFloat = lineHeight * CGFloat(layout.lines.count)
-                let drawRect: CGRect = CGRect(x: textRect.minX, y: textRect.midY - textHeight / 2, width: textRect.width, height: textHeight)
-                (layout.lines.joined(separator: "\n") as NSString).draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes, context: nil)
-                context.cgContext.restoreGState()
-            }
+  static func render(_ source: UIImage, regions: [MangaTranslationRegion]) throws -> UIImage {
+    try Task.checkCancellation()
+    let format: UIGraphicsImageRendererFormat = UIGraphicsImageRendererFormat()
+    format.scale = source.scale
+    format.opaque = true
+    var accepted: [CGRect] = []
+    return UIGraphicsImageRenderer(size: source.size, format: format).image { (context: UIGraphicsImageRendererContext) -> Void in
+      source.draw(in: CGRect(origin: .zero, size: source.size))
+      for region: MangaTranslationRegion in regions.sorted(by: { $0.rect.width * $0.rect.height < $1.rect.width * $1.rect.height }) {
+        guard isSafeTextRect(region.rect), let erase: UIImage = region.eraseImage else { continue }
+        let rect: CGRect = pixelRect(region.rect, in: source.size)
+        guard !accepted.contains(where: { $0.intersects(rect) }) else { continue }
+        let inset: CGFloat = min(1, min(rect.width, rect.height) * 0.04)
+        let textRect: CGRect = rect.insetBy(dx: inset, dy: inset)
+        let text: String = region.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, textRect.width > 2, textRect.height > 2 else { continue }
+
+        let minimumFontSize: CGFloat = 2
+        let maximumFontSize: CGFloat = min(64, max(minimumFontSize, min(textRect.height * 0.78, textRect.width * 0.85)))
+        let layout: MangaTextLayout? = MangaTextLayout.fit(text, in: textRect.size, maximumFontSize: maximumFontSize, minimumFontSize: minimumFontSize)
+        let font: UIFont = UIFont.systemFont(ofSize: layout?.fontSize ?? minimumFontSize, weight: .medium)
+        let paragraph: NSMutableParagraphStyle = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineSpacing = 0
+
+        let drawText: NSString
+        let drawRect: CGRect
+        var options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        if let layout: MangaTextLayout = layout {
+          paragraph.lineBreakMode = .byClipping
+          drawText = layout.lines.joined(separator: "\n") as NSString
+          let textHeight: CGFloat = font.lineHeight * CGFloat(layout.lines.count)
+          drawRect = CGRect(x: textRect.minX, y: textRect.midY - textHeight / 2, width: textRect.width, height: textHeight)
+        } else {
+          guard font.lineHeight.rounded(.up) <= textRect.height else { continue }
+          paragraph.lineBreakMode = .byCharWrapping
+          drawText = text as NSString
+          drawRect = textRect
+          options.insert(.truncatesLastVisibleLine)
         }
+
+        let attributes: [NSAttributedString.Key: Any] = [.foregroundColor: region.foreground, .paragraphStyle: paragraph, .font: font]
+        accepted.append(rect)
+        context.cgContext.saveGState()
+        context.cgContext.clip(to: rect)
+        erase.draw(in: rect)
+        drawText.draw(with: drawRect, options: options, attributes: attributes, context: nil)
+        context.cgContext.restoreGState()
+      }
     }
+  }
 }
 
 final class MangaPageImageCache: @unchecked Sendable {
